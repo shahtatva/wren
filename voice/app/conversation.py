@@ -73,6 +73,8 @@ class Conversation:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # one turn at a time, socket or HTTP
     last_active: float = field(default_factory=time.monotonic)
     room: RoomTalk = field(default_factory=RoomTalk)  # how loud the room's talkers get: kept across reconnects
+    # False when it began with memory off: its session has no row yet, so nothing can be saved to it (live.adopt)
+    has_row: bool = True
 
     @property
     def turn_mode(self) -> str:

@@ -192,6 +192,19 @@ def start_session(conn: psycopg.Connection, user_id: UUID, mode: str, started_at
     return conn.execute(query, (user_id, mode, started_at)).fetchone()[0]
 
 
+def save_session(
+    conn: psycopg.Connection, session_id: UUID, user_id: UUID, mode: str, started_at: datetime, turns: list[dict],
+    *, schema: str = "public",
+) -> None:
+    """Save a conversation that began while memory was off, under the id it already has: its row, unless it has
+    one by now, then the turns the row doesn't have. Run again, or from a second connection, it adds nothing twice."""
+    query = sql.SQL(
+        "insert into {} (id, user_id, mode, started_at) values (%s, %s, %s, %s) on conflict (id) do nothing"
+    ).format(sql.Identifier(schema, "sessions"))
+    conn.execute(query, (session_id, user_id, mode, started_at))
+    append_turns(conn, session_id, turns, schema=schema)
+
+
 def append_turns(conn: psycopg.Connection, session_id: UUID, turns: list[dict], *, schema: str = "public") -> None:
     """Add turns to the end of the transcript, in order. A turn whose id is already there is
     skipped, so a write retried after it had landed can't save a turn twice."""

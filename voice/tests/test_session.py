@@ -12,8 +12,10 @@ import pytest
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from app.conversation import Background
 from app.main import app
-from app.memory.live import MemoryProvider
+from app.memory.live import MemoryProvider, NoMemory
+from app.memory.types import Profile
 from app.voice.events import SpeechStarted, Transcript
 from tests.voice_fakes import (
     FAST,
@@ -23,6 +25,7 @@ from tests.voice_fakes import (
     FakeStt,
     FakeTts,
     RecordingMemory,
+    SavingMemory,
     Wire,
     make_runtime,
     play,
@@ -724,6 +727,67 @@ def test_reconnect_with_session_id_resumes_history():
         wire.until("reply_end")
     contents = [m["content"] for m in chat.calls[2]]
     assert "hello there" in contents and "Noted." in contents and len(chat.calls) == 3  # no second opening
+
+
+def _wait_for(check, seconds: float) -> None:
+    deadline = time.monotonic() + seconds
+    while not check() and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+
+def _talk_with_memory_off(runtime) -> str:
+    """A first connection while the database is down: the opening, then one exchange. Returns the session id."""
+    with voice_session(runtime) as (ws, wire, ready):
+        assert ready["memory"] == "off: database unreachable (OperationalError)"
+        play(ws, wire, turn=1)
+        ws.send_json({"type": "user_text", "text": "My Sprout screen is Thursday."})
+        play(ws, wire, turn=2)
+        return ready["session_id"]
+
+
+def test_a_conversation_that_began_with_memory_off_is_saved_once_memory_is_back():
+    chat = FakeChat([OPENING, ["Noted."], ["Got it."]])
+    runtime = make_runtime(chat, stt=None, memory=NoMemory("database unreachable (OperationalError)"))
+    session_id = _talk_with_memory_off(runtime)
+    memory = runtime.memory.memory = SavingMemory(Background(Profile("Maya", "", (), "UTC")))  # the database is back
+    with voice_session(runtime, session_id=session_id) as (ws, wire, ready):
+        assert (ready["session_id"], ready["memory"], ready["resumed"]) == (session_id, "on", True)
+        ws.send_json({"type": "user_text", "text": "And Corvid on Monday."})
+        play(ws, wire, turn=1)
+        _wait_for(lambda: len(memory.appended) == 2, seconds=3)
+    assert memory.saved == [(session_id, [
+        {"id": f"{session_id}:t01", "speaker": "wren", "text": "Hi, I'm Wren, an AI. How's the week going?"},
+        {"id": f"{session_id}:t02", "speaker": "user", "text": "My Sprout screen is Thursday."},
+        {"id": f"{session_id}:t03", "speaker": "wren", "text": "Noted."},
+    ])]
+    assert [(t["id"], t["text"]) for t in memory.appended] == [
+        (f"{session_id}:t04", "And Corvid on Monday."), (f"{session_id}:t05", "Got it.")]
+    assert "- Name: Maya" in chat.calls[2][0]["content"]  # the background loaded with it
+
+
+def test_a_conversation_that_cant_be_saved_once_memory_is_back_says_memory_is_off():
+    chat = FakeChat([OPENING, ["Noted."], ["Got it."]])
+    runtime = make_runtime(chat, stt=None, memory=NoMemory("database unreachable (OperationalError)"))
+    session_id = _talk_with_memory_off(runtime)
+    memory = runtime.memory.memory = SavingMemory(error=psycopg.OperationalError("down"))
+    with voice_session(runtime, session_id=session_id) as (ws, wire, ready):
+        assert ready["memory"] == "off: session save failed (OperationalError)"
+        ws.send_json({"type": "user_text", "text": "And Corvid on Monday."})
+        play(ws, wire, turn=1)
+        _wait_for(lambda: memory.appended, seconds=0.5)
+    assert memory.appended == []  # nothing goes to a session the database doesn't have
+
+
+def test_a_conversation_that_began_with_memory_on_isnt_saved_again_on_reconnect():
+    chat = FakeChat([OPENING])
+    memory = SavingMemory()
+    runtime = make_runtime(chat, stt=None, memory=memory)
+    with voice_session(runtime) as (ws, wire, ready):
+        play(ws, wire, turn=1)
+        session_id = ready["session_id"]
+    with voice_session(runtime, session_id=session_id) as (ws, wire, ready):
+        assert (ready["session_id"], ready["memory"], ready["resumed"]) == (session_id, "on", True)
+    assert memory.saved == []
 
 
 def test_pauses_extend_the_playback_deadline():

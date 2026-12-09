@@ -4,7 +4,8 @@ PostgresMemory runs the memory code (sync psycopg, Groq and Gemini clients) in w
 threads, so the event loop keeps audio flowing, and it runs every query for a user as
 `authenticated` with that user's id, so RLS applies. NoMemory stands in when the
 database isn't ready (no schema yet, no such user, unreachable). Wren still talks but
-remembers nothing, and the ready message and the logs say why.
+remembers nothing, and the ready message and the logs say why. A conversation that began
+that way is saved once a later connection finds memory on again (adopt).
 """
 
 import asyncio
@@ -19,7 +20,7 @@ from zoneinfo import ZoneInfo
 import psycopg
 
 from app.config import Settings
-from app.conversation import Background, HistoryTurn, Retrieved
+from app.conversation import Background, Conversation, HistoryTurn, Retrieved
 from app.memory import store
 from app.memory.embed import embed_texts
 from app.memory.retrieve import retrieve as run_retrieval
@@ -50,6 +51,11 @@ class Memory(Protocol):
 
     async def close_session(self, session_id: str, user_id: UUID, now: datetime) -> None: ...
 
+    # A conversation that began with memory off: its row under the id it has, with these turns. Returns its background.
+    async def save_session(
+        self, session_id: str, user_id: UUID, mode: str, tz: str, turns: list[dict], now: datetime
+    ) -> Background: ...
+
     # The "What Wren knows" page. None or False: the user has no such current row.
     async def knows(self, user_id: UUID) -> Knows: ...
 
@@ -69,7 +75,9 @@ class NoMemory:
         self.status = f"off: {reason}"
 
     async def open_session(self, user_id, mode, tz, resume_id, now):
-        return resume_id or str(uuid.uuid4()), Background(), []
+        # Never the id it was given: adopt() may save the conversation under this id once memory is back,
+        # and a page can send any 64 characters, or another user's session id.
+        return str(uuid.uuid4()), Background(), []
 
     async def retrieve(self, user_id, text):
         return Retrieved([], 0.0, fallback="memory off")
@@ -79,6 +87,9 @@ class NoMemory:
 
     async def close_session(self, session_id, user_id, now):
         return None
+
+    async def save_session(self, session_id, user_id, mode, tz, turns, now):
+        raise MemoryOff(self.status)
 
     # With memory off there's nothing to show or change, so the page's calls refuse.
     async def knows(self, user_id):
@@ -234,6 +245,15 @@ class PostgresMemory:
 
         await asyncio.to_thread(self._run, work)
 
+    async def save_session(self, session_id, user_id, mode, tz, turns, now):
+        # It starts when it's saved: when it really began isn't kept, and the turns are what matter.
+        def work(conn):
+            with store.as_user(conn, user_id):
+                store.save_session(conn, UUID(session_id), user_id, mode, now, turns)
+                return load_background(conn, user_id, tz, now, now, self._tuning)
+
+        return await asyncio.to_thread(self._run, work)
+
     async def age_confirmed(self, user_id: UUID) -> bool:
         def work(conn):
             with store.as_user(conn, user_id):
@@ -309,3 +329,21 @@ class MemoryProvider:
     async def confirm_age(self, user_id: UUID, at: datetime, tz: str) -> None:
         await self._postgres.confirm_age(user_id, at, tz)
         self._adults.add(user_id)
+
+
+async def adopt(memory: Memory, convo: Conversation, now: datetime) -> Memory:
+    """The memory for a connection that picks `convo` back up. A conversation that began while memory was off has
+    no row, so its saves would change nothing. Once memory is back, it gets one under the id it already has, with
+    what was said so far, and its background loads. If that fails, memory stays off for this connection, and its
+    ready message (or POST /turn's session line) says so."""
+    if convo.has_row or memory.status != "on":
+        return memory
+    turns = [turn.record() for turn in convo.turns]
+    try:
+        convo.background = await memory.save_session(convo.session_id, convo.user_id, convo.mode, convo.tz, turns, now)
+    except Exception as e:
+        logger.warning("saving a conversation that began with memory off failed, memory off: %s: %s", type(e).__name__, e)
+        return NoMemory(f"session save failed ({type(e).__name__})")
+    convo.has_row = True
+    logger.info("saved a conversation that began with memory off: %d turns", len(turns))
+    return memory

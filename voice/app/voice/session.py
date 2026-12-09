@@ -39,7 +39,7 @@ from uuid import UUID
 from fastapi import WebSocket
 
 from app.conversation import Conversation, reply_runs
-from app.memory.live import NoMemory
+from app.memory.live import NoMemory, adopt
 from app.mock import Mock, step_out_reason
 from app.runtime import Runtime
 from app.turn import run_turn
@@ -213,6 +213,7 @@ class VoiceSession:
         known = self.rt.registry.get(self.hello.session_id) if self.hello.session_id else None
         if known is not None and known.user_id == self.user_id:
             self.convo = known
+            self.memory = await adopt(self.memory, known, datetime.now(timezone.utc))
         else:
             now = datetime.now(timezone.utc)
             try:
@@ -222,7 +223,10 @@ class VoiceSession:
                 self.memory = NoMemory(f"session open failed ({type(e).__name__})")
                 opened = await self.memory.open_session(self.user_id, self.hello.mode, self.hello.tz, None, now)
             session_id, background, turns = opened
-            self.convo = Conversation(session_id, self.user_id, self.hello.mode, self.hello.tz, background, turns)
+            self.convo = Conversation(
+                session_id, self.user_id, self.hello.mode, self.hello.tz, background, turns,
+                has_row=self.memory.status == "on",
+            )
             self.rt.registry.put(self.convo)
         self.endpoint.hold_s = self.rt.tuning.hold_s(self.convo.turn_mode)  # a reconnect can land mid-mock
         self.room = self.convo.room  # a reconnect mustn't forget what the room sounds like

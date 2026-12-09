@@ -34,6 +34,7 @@ from app.memory.store import (
     pipeline_between,
     previous_session,
     recent_feedback,
+    save_session,
     schema_ready,
     start_session,
     update_interview,
@@ -120,6 +121,22 @@ def test_a_statement_timeout_cancels_a_slow_query():
     with connect(load_settings().database_url, statement_timeout_ms=200) as conn:
         with pytest.raises(psycopg.errors.QueryCanceled):
             conn.execute("select pg_sleep(1)")
+
+
+def test_a_session_that_began_with_memory_off_is_saved_under_its_own_id(db):
+    conn, a, b = db
+    session_id = uuid4()
+    turns = [
+        {"id": f"{session_id}:t01", "speaker": "wren", "text": "Hi, I'm Wren, an AI."},
+        {"id": f"{session_id}:t02", "speaker": "user", "text": "My Sprout screen is Thursday."},
+    ]
+    with as_user(conn, a):
+        save_session(conn, session_id, a, "checkin", NOW, turns[:1])
+        save_session(conn, session_id, a, "checkin", NOW, turns)  # again, from a second connection, a turn later
+        assert load_transcript(conn, session_id) == ("checkin", NOW, turns)
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        with as_user(conn, b):
+            save_session(conn, uuid4(), a, "checkin", NOW, turns)
 
 
 def test_rls_hides_other_users_sessions(db):

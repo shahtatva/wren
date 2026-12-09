@@ -24,6 +24,7 @@ from starlette.websockets import WebSocketDisconnect
 from typing import Annotated, Literal
 
 from app.conversation import Conversation, reply_runs
+from app.memory.live import adopt
 from app.runtime import Runtime, get_runtime
 from app.throttle import Throttled
 from app.turn import Spoken, run_turn
@@ -131,8 +132,10 @@ async def post_turn(body: TurnRequest, request: Request) -> Response:
         session_id, background, turns = await memory.open_session(
             user_id, body.mode, tz, body.session_id, datetime.now(timezone.utc)
         )
-        convo = Conversation(session_id, user_id, body.mode, tz, background, turns)
+        convo = Conversation(session_id, user_id, body.mode, tz, background, turns, has_row=memory.status == "on")
         runtime.registry.put(convo)
+    else:
+        memory = await adopt(memory, convo, datetime.now(timezone.utc))
 
     async def stream():
         yield json.dumps({"type": "session", "session_id": convo.session_id, "memory": memory.status}) + "\n"

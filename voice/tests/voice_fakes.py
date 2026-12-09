@@ -17,7 +17,7 @@ import anyio
 from starlette.testclient import TestClient
 
 from app.config import VoiceSettings
-from app.conversation import ConversationRegistry
+from app.conversation import Background, ConversationRegistry
 from app.main import app
 from app.memory.live import NoMemory
 from app.runtime import Runtime
@@ -142,6 +142,21 @@ class RecordingMemory(NoMemory):
 
     async def close_session(self, session_id, user_id, now):
         self.closed.append(session_id)
+
+
+class SavingMemory(RecordingMemory):
+    """Memory that's on, as when the database is up. save_session records each conversation it's asked to
+    save, as (session_id, turns), and hands back `background`, or raises `error`."""
+
+    def __init__(self, background: Background = Background(), error: Exception | None = None):
+        super().__init__()
+        self.status, self.background, self.error, self.saved = "on", background, error, []
+
+    async def save_session(self, session_id, user_id, mode, tz, turns, now):
+        if self.error is not None:
+            raise self.error
+        self.saved.append((session_id, turns))
+        return self.background
 
 
 class FixedProvider:

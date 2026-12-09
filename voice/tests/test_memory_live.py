@@ -23,17 +23,22 @@ def test_no_memory_retrieves_nothing_and_keeps_session_ids_unique():
     async def run():
         a = await memory.open_session(USER, "checkin", "UTC", None, NOW)
         b = await memory.open_session(USER, "checkin", "UTC", None, NOW)
-        resumed = await memory.open_session(USER, "checkin", "UTC", "keep-me", NOW)
         found = await memory.retrieve(USER, "hi")
         await memory.append(a[0], USER, [{"id": "x:t01", "speaker": "user", "text": "hi"}])
         await memory.close_session(a[0], USER, NOW)
-        return a, b, resumed, found
+        return a, b, found
 
-    a, b, resumed, found = asyncio.run(run())
+    a, b, found = asyncio.run(run())
     assert a[0] != b[0]
     assert a[1] == Background() and a[2] == []
-    assert resumed[0] == "keep-me"
     assert found.hits == [] and found.fallback == "memory off"
+
+
+def test_no_memory_never_takes_the_session_id_it_was_given():
+    # A memory-off conversation is saved under its id once memory is back (live.adopt), so the id must be the
+    # server's own: a page can send any 64 characters, or another user's session id.
+    session_id, _, _ = asyncio.run(NoMemory("no schema").open_session(USER, "checkin", "UTC", "keep-me", NOW))
+    assert session_id != "keep-me" and UUID(session_id).version == 4
 
 
 def test_saved_turns_come_back_with_their_mock_and_role():
