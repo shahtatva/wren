@@ -223,9 +223,11 @@ def previous_session(
     conn: psycopg.Connection, user_id: UUID, before: datetime, *, schema: str = "public"
 ) -> tuple[datetime, str | None] | None:
     """When the user's latest session before `before` started, and its summary (None until the summary
-    job writes one), or None if there's no such session."""
+    job writes one), or None if there's no such session. Only a session where Wren said something the
+    user heard counts: one left before the opening's first word never introduced Wren as an AI."""
     query = sql.SQL(
-        "select started_at, summary from {} where user_id = %s and started_at < %s order by started_at desc limit 1"
+        "select started_at, summary from {} where user_id = %s and started_at < %s"
+        " and transcript @> '[{{\"speaker\": \"wren\"}}]'::jsonb order by started_at desc limit 1"
     ).format(sql.Identifier(schema, "sessions"))
     row = conn.execute(query, (user_id, before)).fetchone()
     return (row[0], row[1]) if row else None

@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 
 from app.memory.live import load_background
 from app.memory.store import (
@@ -48,6 +49,7 @@ pytestmark = pytest.mark.skipif(os.environ.get("WREN_DB_TESTS") != "1", reason="
 REPO = Path(__file__).resolve().parents[2]
 UTC = timezone.utc
 NOW = datetime(2026, 10, 16, 23, 0, tzinfo=UTC)
+SAID = [{"id": "s:t01", "speaker": "wren", "text": "Hi, I'm Wren, an AI."}]  # a session where Wren was heard
 
 
 @pytest.fixture
@@ -147,7 +149,10 @@ def test_profile_pipeline_and_last_session(db):
     old = conn.execute(insert, (a, "Sprout Social", "BDR", "recruiter screen", date(2026, 10, 17), time(14, 0))).fetchone()[0]
     conn.execute("update public.pipeline set superseded_by = %s where id = %s", (sprout, old))
     for started in (datetime(2026, 10, 10, 18, tzinfo=UTC), datetime(2026, 10, 14, 18, tzinfo=UTC)):
-        conn.execute("insert into public.sessions (user_id, mode, started_at) values (%s, 'checkin', %s)", (a, started))
+        conn.execute(
+            "insert into public.sessions (user_id, mode, started_at, transcript) values (%s, 'checkin', %s, %s)",
+            (a, started, Jsonb(SAID)),
+        )
 
     with as_user(conn, a):
         profile = load_profile(conn, a)
@@ -158,9 +163,12 @@ def test_profile_pipeline_and_last_session(db):
     assert last == (datetime(2026, 10, 14, 18, tzinfo=UTC), None)
 
 
-def _session(conn, user, day, summary=None):
-    query = "insert into public.sessions (user_id, mode, started_at, summary) values (%s, 'checkin', %s, %s) returning id"
-    return conn.execute(query, (user, datetime(2026, 10, day, 18, tzinfo=UTC), summary)).fetchone()[0]
+def _session(conn, user, day, summary=None, transcript=SAID):
+    query = (
+        "insert into public.sessions (user_id, mode, started_at, summary, transcript) "
+        "values (%s, 'checkin', %s, %s, %s) returning id"
+    )
+    return conn.execute(query, (user, datetime(2026, 10, day, 18, tzinfo=UTC), summary, Jsonb(transcript))).fetchone()[0]
 
 
 def _memory(conn, user, session_id, text, kind="feedback"):
@@ -202,6 +210,18 @@ def test_previous_session_brings_its_summary_and_never_an_older_one(db):
         assert previous_session(conn, a, before=datetime(2026, 10, 12, tzinfo=UTC)) == (
             datetime(2026, 10, 10, 18, tzinfo=UTC), "The user practiced the churn story.")
         assert previous_session(conn, a, before=datetime(2026, 10, 1, tzinfo=UTC)) is None
+
+
+def test_a_session_where_wren_was_never_heard_isnt_the_previous_one(db):
+    conn, a, b = db
+    _session(conn, a, 10)
+    _session(conn, a, 12, transcript=[])  # left before the opening's first word
+    _session(conn, a, 14, transcript=[{"id": "s:t01", "speaker": "user", "text": "Hello?"}])  # no reply was heard
+    _session(conn, b, 14, transcript=[])
+    with as_user(conn, a):
+        assert previous_session(conn, a, before=NOW) == (datetime(2026, 10, 10, 18, tzinfo=UTC), None)
+    with as_user(conn, b):  # so b's next session is still the first, where Wren says it's an AI
+        assert previous_session(conn, b, before=NOW) is None
 
 
 def test_the_session_loads_the_opener_facts_with_the_pipeline_split_at_today(db):
