@@ -24,7 +24,7 @@ from starlette.websockets import WebSocketDisconnect
 from typing import Annotated, Literal
 
 from app.conversation import Conversation, reply_runs
-from app.memory.live import adopt
+from app.memory.live import adopt, save_turns
 from app.runtime import Runtime, get_runtime
 from app.throttle import Throttled
 from app.turn import Spoken, run_turn
@@ -32,7 +32,7 @@ from app.voice import clock
 from app.voice.identity import Identity, bearer_token, resolve_identity
 from app.voice.metrics import TurnTiming, log_turn
 from app.voice.protocol import Hello, mock_message, parse_client
-from app.voice.session import VoiceSession
+from app.voice.session import REPLY_FAILED, VoiceSession
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -141,10 +141,10 @@ async def post_turn(body: TurnRequest, request: Request) -> Response:
         yield json.dumps({"type": "session", "session_id": convo.session_id, "memory": memory.status}) + "\n"
         timing = TurnTiming(turn=len(convo.turns) // 2 + 1, mode=convo.mode, input="text", committed=clock.now())
         said: list[Spoken] = []
-        try:
-            async with convo.lock:
-                # Who has the floor is read under the lock: a turn on the voice socket can be handing it over.
-                floor, timing.mode = convo.mock, convo.turn_mode
+        async with convo.lock:
+            # Who has the floor is read under the lock: a turn on the voice socket can be handing it over.
+            floor, timing.mode = convo.mock, convo.turn_mode
+            try:
                 async for spoken in run_turn(
                     convo, body.text, retrieve=lambda t: memory.retrieve(user_id, t), chat=runtime.chat,
                     timing=timing, tuning=runtime.tuning,
@@ -156,17 +156,21 @@ async def post_turn(body: TurnRequest, request: Request) -> Response:
                     if spoken.mock is not None:
                         line["role"] = "interviewer"
                     yield json.dumps(line) + "\n"
-                # Their words belong to the mock if the interviewer had the floor. Wren's save one turn per speaker.
-                theirs = floor.id if floor is not None and floor.on else None
-                records = [convo.add("user", body.text, mock=theirs).record()]
-                for text, mock in reply_runs((spoken, spoken.mock) for spoken in said):
-                    records.append(convo.add("wren", text, mock=mock, in_role=mock is not None).record())
-            timing.outcome = "complete"
-            await memory.append(convo.session_id, user_id, records)
-        except Exception as e:
-            logger.exception("POST /turn failed: %s", e)
-            timing.outcome = "failed"
-            yield json.dumps({"type": "error", "code": "reply_failed", "message": "I lost my train of thought. Could you say that again?"}) + "\n"
+                timing.outcome = "complete"
+            except Exception as e:
+                logger.exception("POST /turn failed: %s", e)
+                timing.outcome = "failed"
+            # What the page was shown is kept, even of a reply that failed partway, as the voice socket keeps what
+            # was heard: so a switch whose line went out keeps its turns. Their words belong to the mock if the
+            # interviewer had the floor. Wren's save one turn per speaker.
+            theirs = floor.id if floor is not None and floor.on else None
+            records = [convo.add("user", body.text, mock=theirs).record()]
+            for text, mock in reply_runs((spoken, spoken.mock) for spoken in said):
+                records.append(convo.add("wren", text, mock=mock, in_role=mock is not None).record())
+        if timing.outcome == "failed":
+            yield json.dumps({"type": "error", "code": "reply_failed", "message": REPLY_FAILED}) + "\n"
+        # A save that fails twice is only logged: the reply stands, as it does on the voice socket.
+        await save_turns(memory, convo.session_id, user_id, records, runtime.tuning.save_retry_s)
         log_turn(convo.session_id, timing)
         yield json.dumps({"type": "end", "metrics": timing.record()}) + "\n"
 

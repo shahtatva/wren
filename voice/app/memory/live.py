@@ -331,6 +331,19 @@ class MemoryProvider:
         self._adults.add(user_id)
 
 
+async def save_turns(memory: Memory, session_id: str, user_id: UUID, records: list[dict], retry_s: float) -> None:
+    """Save a turn's records, for the voice socket and POST /turn alike. A save that fails is tried once more
+    after retry_s, then given up and logged. The reply stands either way: the user already has it."""
+    for attempt in (1, 2):
+        try:
+            await memory.append(session_id, user_id, records)
+            return
+        except Exception as e:
+            logger.warning("saving turns failed (attempt %d): %s: %s", attempt, type(e).__name__, e)
+            if attempt == 1:
+                await asyncio.sleep(retry_s)
+
+
 async def adopt(memory: Memory, convo: Conversation, now: datetime) -> Memory:
     """The memory for a connection that picks `convo` back up. A conversation that began while memory was off has
     no row, so its saves would change nothing. Once memory is back, it gets one under the id it already has, with

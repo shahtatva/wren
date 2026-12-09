@@ -21,6 +21,7 @@ class Tuning:
     history_turns: int = 6
     memories_k: int = 8
     retrieval_timeout_s: float = 1.5  # the most a turn waits for memories before answering without them
+    save_retry_s: float = 1.0  # a turn whose save failed is saved once more after this pause
     pipeline_days: int = 7
     opener_feedback: int = 3  # how many of the latest feedback memories the opener sees
     mock_questions: int = 4  # an interviewer's main questions; the last is "what questions do you have for me?"

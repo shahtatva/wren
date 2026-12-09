@@ -39,7 +39,7 @@ from uuid import UUID
 from fastapi import WebSocket
 
 from app.conversation import Conversation, reply_runs
-from app.memory.live import NoMemory, adopt
+from app.memory.live import NoMemory, adopt, save_turns
 from app.mock import Mock, step_out_reason
 from app.runtime import Runtime
 from app.turn import run_turn
@@ -184,16 +184,8 @@ class VoiceSession:
                 self._socket_open = False
 
     def _persist(self, records: list[dict]) -> None:
-        async def save():
-            for attempt in (1, 2):
-                try:
-                    await self.memory.append(self.convo.session_id, self.user_id, records)
-                    return
-                except Exception as e:
-                    logger.warning("saving turns failed (attempt %d): %s: %s", attempt, type(e).__name__, e)
-                    await asyncio.sleep(1.0)
-
-        self._spawn(save(), save=True)
+        saving = save_turns(self.memory, self.convo.session_id, self.user_id, records, self.rt.tuning.save_retry_s)
+        self._spawn(saving, save=True)
 
     async def _retrieve(self, text: str):
         return await self.memory.retrieve(self.user_id, text)

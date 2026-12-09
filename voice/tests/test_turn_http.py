@@ -6,7 +6,7 @@ from starlette.testclient import TestClient
 
 from app.main import app
 from app.memory.live import NoMemory
-from tests.voice_fakes import ORIGIN, FakeAuth, FakeChat, RecordingMemory, SavingMemory, make_runtime
+from tests.voice_fakes import ORIGIN, FakeAuth, FakeChat, FlakyMemory, RecordingMemory, SavingMemory, make_runtime
 
 SIGNED_IN = UUID("0b8d1f4e-9c2a-4f6e-8a1d-3e5f7a9b1c2d")
 
@@ -63,6 +63,54 @@ def test_post_turn_hands_off_and_keeps_the_mock_across_requests():
         assert [(r["speaker"], r.get("as")) for r in memory.appended] == [
             ("user", None), ("wren", None), ("wren", "interviewer"), ("user", None), ("wren", "interviewer")]
         assert memory.appended[3]["mock"] == 1
+    finally:
+        app.state.runtime = None
+
+
+def test_post_turn_keeps_a_whole_reply_when_saving_it_fails():
+    memory = FlakyMemory(failures=2)
+    app.state.runtime = make_runtime(FakeChat([["Hi there. ", "What's up?"]]), memory=memory)
+    try:
+        with TestClient(app, client=("127.0.0.1", 50000)) as client:
+            out = lines(client.post("/turn", json={"text": "hello"}, headers={"origin": ORIGIN}))
+        assert [m["type"] for m in out] == ["session", "segment", "segment", "end"]  # no "I lost my train of thought"
+        assert out[-1]["metrics"]["outcome"] == "complete" and memory.tries == 2
+    finally:
+        app.state.runtime = None
+
+
+def test_post_turn_tries_a_failed_save_once_more():
+    memory = FlakyMemory(failures=1)
+    app.state.runtime = make_runtime(FakeChat([["Hi there."]]), memory=memory)
+    try:
+        with TestClient(app, client=("127.0.0.1", 50000)) as client:
+            out = lines(client.post("/turn", json={"text": "hello"}, headers={"origin": ORIGIN}))
+        session_id = out[0]["session_id"]
+        assert memory.appended == [
+            {"id": f"{session_id}:t01", "speaker": "user", "text": "hello"},
+            {"id": f"{session_id}:t02", "speaker": "wren", "text": "Hi there."},
+        ]
+    finally:
+        app.state.runtime = None
+
+
+def test_post_turn_keeps_what_was_shown_of_a_handoff_whose_interviewer_cant_answer():
+    memory = RecordingMemory()
+    chat = FakeChat([["[mock: Sprout]"], [], ["Okay. ", "Why Sprout?"]], fail={1: ConnectionError("every chat model failed")})
+    app.state.runtime = make_runtime(chat, memory=memory)
+    try:
+        with TestClient(app, client=("127.0.0.1", 50000)) as client:
+            first = lines(client.post("/turn", json={"text": "Can we practice for Sprout?"}, headers={"origin": ORIGIN}))
+            body = {"text": "I studied information management.", "session_id": first[0]["session_id"]}
+            client.post("/turn", json=body, headers={"origin": ORIGIN})
+        assert [m["type"] for m in first] == ["session", "mock", "segment", "segment", "error", "end"]
+        switch, introduction = [m["text"] for m in first if m["type"] == "segment"]
+        assert [(r["speaker"], r["text"], r.get("mock"), r.get("as")) for r in memory.appended[:3]] == [
+            ("user", "Can we practice for Sprout?", None, None),
+            ("wren", switch, None, None),
+            ("wren", introduction, 1, "interviewer"),
+        ]
+        assert introduction in [m["content"] for m in chat.calls[2]]  # the interviewer goes on from what was shown
     finally:
         app.state.runtime = None
 

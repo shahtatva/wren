@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from uuid import UUID
 
 import anyio
+import psycopg
 from starlette.testclient import TestClient
 
 from app.config import VoiceSettings
@@ -28,7 +29,9 @@ from app.voice.tuning import Tuning
 
 USER = UUID("6f1c2c1e-3d1a-4a52-9a43-0b7f2a1f9e10")
 ORIGIN = "http://localhost:3000"
-FAST = Tuning(confirm_window_s=0.3, hello_timeout_s=0.5, idle_s=60.0, hold_checkin_s=0.0, playback_grace_s=0.5)
+FAST = Tuning(
+    confirm_window_s=0.3, hello_timeout_s=0.5, idle_s=60.0, hold_checkin_s=0.0, playback_grace_s=0.5, save_retry_s=0.0,
+)
 SEGMENT_BYTES = 4800  # one fake TTS chunk: 2400 samples, 100 ms at 24 kHz
 
 
@@ -98,11 +101,12 @@ class FakeTts:
 class FakeChat:
     """Scripted replies, one list of deltas per call. Calls can hang before their first
     token (hang_before) or after N deltas (hang_after), until cancelled, or wait a few
-    seconds before their first token (delay_before)."""
+    seconds before their first token (delay_before). A call in `fail` raises its error
+    before any token, as the chat does when every model it tries has failed."""
 
-    def __init__(self, replies, hang_before=(), hang_after=None, delay_before=None):
+    def __init__(self, replies, hang_before=(), hang_after=None, delay_before=None, fail=None):
         self.replies, self.hang_before, self.hang_after = list(replies), set(hang_before), dict(hang_after or {})
-        self.delay_before = dict(delay_before or {})
+        self.delay_before, self.fail = dict(delay_before or {}), dict(fail or {})
         self.calls, self.cancelled, self.max_tokens = [], [], []  # max_tokens: each call's cap, None for the usual
 
     async def __call__(self, messages, timing, *, retry=False, max_tokens=None):
@@ -110,6 +114,8 @@ class FakeChat:
         self.calls.append(messages)
         self.max_tokens.append(max_tokens)
         timing.model = "fake-chat"
+        if index in self.fail:
+            raise self.fail[index]
         try:
             if index in self.hang_before:
                 await asyncio.sleep(3600)
@@ -142,6 +148,20 @@ class RecordingMemory(NoMemory):
 
     async def close_session(self, session_id, user_id, now):
         self.closed.append(session_id)
+
+
+class FlakyMemory(RecordingMemory):
+    """Memory whose first `failures` saves raise, as when the database drops the connection under them."""
+
+    def __init__(self, failures: int):
+        super().__init__()
+        self.failures, self.tries = failures, 0
+
+    async def append(self, session_id, user_id, turns):
+        self.tries += 1
+        if self.tries <= self.failures:
+            raise psycopg.OperationalError("server closed the connection unexpectedly")
+        await super().append(session_id, user_id, turns)
 
 
 class SavingMemory(RecordingMemory):

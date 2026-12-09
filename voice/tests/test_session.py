@@ -24,6 +24,7 @@ from tests.voice_fakes import (
     FakeChat,
     FakeStt,
     FakeTts,
+    FlakyMemory,
     RecordingMemory,
     SavingMemory,
     Wire,
@@ -743,6 +744,16 @@ def _talk_with_memory_off(runtime) -> str:
         ws.send_json({"type": "user_text", "text": "My Sprout screen is Thursday."})
         play(ws, wire, turn=2)
         return ready["session_id"]
+
+
+def test_a_failed_save_is_tried_once_more():
+    memory = FlakyMemory(failures=1)
+    runtime = make_runtime(FakeChat([OPENING]), stt=None, memory=memory)
+    with voice_session(runtime) as (ws, wire, ready):
+        play(ws, wire, turn=1)
+        _wait_for(lambda: memory.appended, seconds=3)
+    assert memory.tries == 2
+    assert [(t["speaker"], t["text"]) for t in memory.appended] == [("wren", "Hi, I'm Wren, an AI. How's the week going?")]
 
 
 def test_a_conversation_that_began_with_memory_off_is_saved_once_memory_is_back():
