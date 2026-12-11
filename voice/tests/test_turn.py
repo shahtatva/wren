@@ -264,6 +264,17 @@ def test_the_persona_card_keeps_what_the_samples_needed():
     assert "no question as a greeting" in content  # without it an opening asked two questions
 
 
+def test_the_persona_card_tells_the_truth_about_the_app():
+    # Live session aff96a67 (2026-12-10): with nothing about the app in the card, Wren said "I'm not
+    # listening unless you type" and "I'll pause now" while the mic stayed on.
+    content = build_messages(conversation(), "hi", [], NOW, Tuning())[0]["content"]
+    assert "talk out loud or type" in content
+    assert "tap the bird" in content and "Another tap turns it back on" in content
+    assert "after two quiet minutes" in content and Tuning().idle_s == 120  # the session's idle pause
+    assert "can't mute, pause or end" in content
+    assert "never say you've stopped listening" in content
+
+
 async def _no_memories(text):
     return Retrieved([], 0.0)
 

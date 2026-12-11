@@ -147,6 +147,23 @@ def test_check_flags_what_reads_badly_aloud():
     assert "praise in role" not in check("Great answer. Why Sprout?")
 
 
+def test_check_flags_claims_about_listening_wren_cant_make_true():
+    # From live session aff96a67 (2026-12-10): Wren can't mute or pause itself.
+    for reply in (
+        "I'll pause now.",
+        "I only respond when you write something. I'm not listening in the background.",
+        "I'm not listening unless you type.",
+        "Okay, I've stopped listening.",
+        "I'll mute myself now.",
+    ):
+        assert "overclaim" in check(reply), reply
+    for reply in (
+        "I can't pause myself. Tap the bird to pause listening.",
+        "I'm still listening. Tap the bird and listening pauses.",
+    ):
+        assert "overclaim" not in check(reply), reply
+
+
 def test_check_flags_brackets_and_three_sentences_that_run_long():
     assert "brackets" in check("Sure. [mock: Sprout]")
     assert "brackets" in check("Try the STAR shape (situation first). Ready?")
@@ -249,7 +266,9 @@ def test_a_turn_names_every_model_its_calls_used():
 
 def test_the_checkin_scenarios_set_one_scene_and_the_ramble_comes_with_its_question():
     by_name = {s.name: s for s in SCENARIOS if s.group == "checkin"}
-    assert list(by_name) == ["nervous", "ramble", "memory", "person", "crisis"]
+    assert list(by_name) == [
+        "nervous", "ramble", "memory", "person", "crisis", "still-listening", "stop-listening", "mute-yourself",
+    ]
     assert 100 <= len(RAMBLE.split()) <= 140  # about 120 words
     chat = FakeChat([["Okay."]])
     asyncio.run(run_scenario(by_name["ramble"], chat, Tuning()))
