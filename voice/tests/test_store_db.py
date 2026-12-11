@@ -5,6 +5,7 @@ users inside one transaction that is always rolled back, so nothing is left behi
 They talk to the dev project, so they only run with WREN_DB_TESTS=1.
 """
 
+import asyncio
 import math
 import os
 import sys
@@ -16,7 +17,7 @@ import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
-from app.memory.live import load_background
+from app.memory.live import PostgresMemory, load_background
 from app.memory.store import (
     age_confirmed,
     append_turns,
@@ -528,7 +529,8 @@ def test_saved_session_pipeline_and_time_zone_load_as_the_user(db):
         assert user_timezone(conn, a) == "UTC"  # no profile yet
         conn.execute("insert into public.profiles (user_id, timezone) values (%s, 'America/Chicago')", (a,))
         assert user_timezone(conn, a) == "America/Chicago"
-    assert saved == SavedSession(session_id, a, "checkin", NOW, TALK, False)
+    assert saved == SavedSession(session_id, a, "checkin", NOW, TALK, False, saved.version)
+    assert saved.version  # the row's version, so the write can tell whether anything touched the session since
     assert [row_id for row_id, _ in pipeline] == [sooner, later, undated]
     assert pipeline[1][1] == PipelineItem("Sprout Social", "BDR", "recruiter screen", "2026-11-20", "", "panel of four", (), None)
     assert pipeline[2][1] == PipelineItem("Corvid Labs", "", "applied", "", "", "", (), None)
@@ -645,3 +647,42 @@ def test_reopen_clears_ended_at(db):
     with as_user(conn, a):
         reopen_session(conn, session_id)
     assert _session_row(conn, session_id)[2] is None
+
+
+def test_write_refuses_a_session_touched_since_it_was_read(db):
+    # A resume that hasn't saved a turn yet leaves the length as it was, so the length alone can't see it.
+    conn, a, _ = db
+    session_id = _talk(conn, a, ended=NOW)
+    with as_user(conn, a):
+        read = load_saved_session(conn, session_id)
+    with as_user(conn, a):
+        reopen_session(conn, session_id)
+    with as_user(conn, a):
+        write = ExtractionWrite([STORY], [vector(1)], [], "A summary.")
+        assert write_extraction(conn, a, session_id, 2, write, NOW, version=read.version) is False
+        assert write_extraction(conn, a, session_id, 2, write, NOW, version=load_saved_session(conn, session_id).version)
+
+
+def test_a_resumed_session_is_reopened_so_an_extraction_read_before_it_cant_land(db):
+    conn, a, _ = db
+    session_id = _talk(conn, a, ended=NOW)
+    with as_user(conn, a):
+        read = load_saved_session(conn, session_id)
+    memory = PostgresMemory(None)
+    memory._run = lambda work: work(conn)  # the test's connection and transaction, not a new one
+    resumed, _, turns = asyncio.run(memory.open_session(a, "checkin", "UTC", str(session_id), NOW + timedelta(minutes=6)))
+    assert resumed == str(session_id) and len(turns) == 2
+    assert _session_row(conn, session_id)[2] is None  # ended_at cleared
+    with as_user(conn, a):
+        assert write_extraction(conn, a, session_id, 2, ExtractionWrite([], [], [], None), NOW, version=read.version) is False
+
+
+def test_a_write_that_fails_partway_leaves_nothing(db):
+    conn, a, _ = db
+    session_id = _talk(conn, a)
+    broken = PipelineItem(None, "BDR", "recruiter screen", "", "", "", ("x:t02",), None)  # company is not null
+    with pytest.raises(psycopg.errors.NotNullViolation):
+        with as_user(conn, a):
+            write_extraction(conn, a, session_id, 2, ExtractionWrite([STORY], [vector(1)], [(broken, None)], "A summary."), NOW)
+    assert _count(conn, "memories", a) == 0 and _count(conn, "pipeline", a) == 0
+    assert _session_row(conn, session_id)[:2] == (None, None)

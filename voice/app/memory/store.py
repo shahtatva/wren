@@ -458,6 +458,7 @@ class SavedSession:
     started_at: datetime
     transcript: list[dict]
     extracted: bool
+    version: str  # the row's xmin: any write to the session since it was read changes it
 
 
 @dataclass(frozen=True)
@@ -483,10 +484,10 @@ def waiting_sessions(conn: psycopg.Connection, quiet_before: datetime, cap_s: fl
 
 def load_saved_session(conn: psycopg.Connection, session_id: UUID, *, schema: str = "public") -> SavedSession | None:
     query = sql.SQL(
-        "select id, user_id, mode, started_at, transcript, extracted_at is not null from {} where id = %s"
+        "select id, user_id, mode, started_at, transcript, extracted_at is not null, xmin::text from {} where id = %s"
     ).format(sql.Identifier(schema, "sessions"))
     row = conn.execute(query, (session_id,)).fetchone()
-    return SavedSession(row[0], row[1], row[2], row[3], list(row[4]), row[5]) if row else None
+    return SavedSession(row[0], row[1], row[2], row[3], list(row[4]), row[5], row[6]) if row else None
 
 
 def current_pipeline(conn: psycopg.Connection, user_id: UUID, *, schema: str = "public") -> list[tuple[UUID, PipelineItem]]:
@@ -527,25 +528,27 @@ def _real_time(text: str) -> time | None:
 
 def write_extraction(
     conn: psycopg.Connection, user_id: UUID, session_id: UUID, turn_count: int, write: ExtractionWrite, at: datetime,
-    *, schema: str = "public",
+    *, version: str | None = None, schema: str = "public",
 ) -> bool:
     """Save what extraction kept and mark the session extracted, all or nothing. Run inside as_user(), so RLS
     applies to every write.
 
     False, with nothing written, unless the session is the user's, isn't extracted yet, and still has the
     turn_count turns the job read: a reconnect may have added turns since, and the session then waits for a
-    later sweep. A pipeline item that replaces a row supersedes it while that row is still current. A row the
+    later sweep. With a version (SavedSession.version), the row must also be untouched since it was read: a
+    resume reopens the session before it saves anything, and the length alone can't see that. A pipeline item that replaces a row supersedes it while that row is still current. A row the
     owner deleted meanwhile is simply gone, and the new row stands alone. When two items replace the same row,
     the later supersedes the earlier."""
     sessions, pipeline = sql.Identifier(schema, "sessions"), sql.Identifier(schema, "pipeline")
     with conn.transaction():
         row = conn.execute(
             sql.SQL(
-                "select extracted_at is null, jsonb_array_length(transcript) from {} where id = %s and user_id = %s for update"
+                "select extracted_at is null, jsonb_array_length(transcript), xmin::text from {} "
+                "where id = %s and user_id = %s for update"
             ).format(sessions),
             (session_id, user_id),
         ).fetchone()
-        if row is None or not row[0] or row[1] != turn_count:
+        if row is None or not row[0] or row[1] != turn_count or (version is not None and row[2] != version):
             return False
         insert_memories(conn, user_id, session_id, write.memories, write.embeddings, schema=schema)
         insert = sql.SQL(
@@ -572,6 +575,7 @@ def write_extraction(
 
 
 def reopen_session(conn: psycopg.Connection, session_id: UUID, *, schema: str = "public") -> None:
-    """A resumed session is live again, so the database never calls it finished."""
+    """A resumed session is live again, so the database never calls it finished. The write also changes the row's
+    version, so an extraction that read the session before the resume can't land (write_extraction)."""
     query = sql.SQL("update {} set ended_at = null where id = %s").format(sql.Identifier(schema, "sessions"))
     conn.execute(query, (session_id,))
