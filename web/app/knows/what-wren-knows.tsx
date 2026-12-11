@@ -56,8 +56,15 @@ export function WhatWrenKnows() {
     };
   }, [attempt]);
 
-  // Leaving the page closes any open edit, so it doesn't come back half done.
-  useLayoutEffect(() => () => dispatch({ type: "reset" }), []);
+  // Leaving the page closes any open edit, so it doesn't come back half done, and drops what it showed:
+  // whoever opens it next may be someone else on a shared device (D03), so they see "Loading" first.
+  useLayoutEffect(
+    () => () => {
+      dispatch({ type: "reset" });
+      setPage({ state: "loading" });
+    },
+    [],
+  );
 
   useEffect(() => {
     if (focusNext.current) document.getElementById(focusNext.current)?.focus();
