@@ -10,15 +10,34 @@ mode. Memories that cite a user turn the crisis check flags are dropped (pipelin
 and stages, not words about how someone is), and that session gets no summary.
 """
 
-from dataclasses import replace
-from datetime import datetime
+import asyncio
+import logging
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
+from typing import Protocol
 from uuid import UUID
 
+import psycopg
+
 from app import mock
-from app.memory.types import Extraction, Session, Turn
+from app.config import Settings
+from app.conversation import ConversationRegistry
+from app.memory import extract, store, summary
+from app.memory.embed import embed_texts
+from app.memory.extract import pipeline_ref
+from app.memory.llm import is_rate_limited
+from app.memory.store import ExtractionWrite, SavedSession, WaitingSession
+from app.memory.types import ExtractedMemory, Extraction, PipelineItem, Session, Turn
+from app.voice.tuning import Tuning
+
+logger = logging.getLogger(__name__)
 
 LABEL_CHARS = 8  # the session label the model sees: the uuid's first 8 hex characters
 SPEAKERS = ("user", "wren")
+EXTRACT_TRIES = 2  # a session that fails twice is set aside until the next restart
+STATEMENT_TIMEOUT_MS = 30_000  # the job's own connection: nothing it runs comes near this
 
 
 def _in_a_mock(record: dict) -> bool:
@@ -66,3 +85,295 @@ def restore_ids(extraction: Extraction, ids: dict[str, str]) -> Extraction:
     memories = [replace(m, source_turns=full(m.source_turns)) for m in extraction.memories]
     pipeline = [replace(p, source_turns=full(p.source_turns)) for p in extraction.pipeline]
     return Extraction([m for m in memories if m.source_turns], [p for p in pipeline if p.source_turns])
+
+
+# ---------- the job ----------
+
+
+class JobStore(Protocol):
+    """The database, as the job sees it. Every call but waiting() runs as the session's user."""
+
+    def waiting(self, quiet_before: datetime) -> list[WaitingSession]: ...
+
+    def load(self, session_id: UUID, user_id: UUID) -> SavedSession | None: ...
+
+    def pipeline(self, user_id: UUID) -> list[tuple[UUID, PipelineItem]]: ...
+
+    def timezone(self, user_id: UUID) -> str: ...
+
+    def write(self, saved: SavedSession, write: ExtractionWrite, at: datetime) -> bool: ...
+
+
+class Models(Protocol):
+    def extract(self, session: Session, pipeline: list[PipelineItem], timezone: str) -> Extraction: ...
+
+    def embed(self, texts: list[str]) -> list[list[float]]: ...
+
+    def summarize(self, memories: list[ExtractedMemory], pipeline: list[PipelineItem]) -> str | None: ...
+
+
+@dataclass(frozen=True)
+class SweepCounts:
+    extracted: int
+    refused: int  # the write guard said no: the session moved after it was read, and waits for a later sweep
+    failed: int
+    set_aside: int  # failed twice: left until the next restart
+    paused: bool  # a rate limit paused the job
+
+
+@dataclass
+class _Pending:
+    id: UUID
+    user_id: UUID
+    tries: int = 0
+    not_before: float = 0.0  # after a failure: when it may be tried again
+
+
+class _RateLimited(Exception):
+    pass
+
+
+@dataclass
+class _Prepared:
+    """A session read and extracted, ready to write. Built in a worker thread."""
+
+    saved: SavedSession
+    write: ExtractionWrite | None  # None: nothing to do (gone, extracted already, or no turns at all)
+    turns: int = 0
+    crisis_dropped: int = 0
+    ms: dict = field(default_factory=dict)
+
+
+class ExtractionJob:
+    """Extracts finished sessions, one at a time, each user's oldest first. Model, embedding and database calls run
+    in worker threads, never on the live path or under a conversation's lock. See the module docstring and the design
+    for when a session counts as finished, and what a failure or a rate limit does."""
+
+    def __init__(
+        self, store: JobStore, models: Models, tuning: Tuning,
+        clock: Callable[[], float] = time.monotonic,
+        utcnow: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+    ):
+        self._store, self._models, self._tuning = store, models, tuning
+        self._clock, self._utcnow = clock, utcnow
+        self._queue: dict[UUID, _Pending] = {}
+        self._set_aside: set[UUID] = set()
+        self._paused_until = 0.0
+        self._woken = asyncio.Event()
+
+    def queue(self, session_id: str, user_id: UUID) -> None:
+        try:
+            key = UUID(session_id)
+        except (TypeError, ValueError):
+            return  # memory-off conversations and odd ids have no row to extract
+        if key not in self._set_aside and key not in self._queue:
+            self._queue[key] = _Pending(key, user_id)
+
+    def wake(self) -> None:
+        """Look now rather than at the next sweep: the page just ended a session."""
+        self._woken.set()
+
+    async def wait(self, timeout: float) -> None:
+        """Until wake() or timeout, whichever is first."""
+        try:
+            await asyncio.wait_for(self._woken.wait(), timeout)
+        except TimeoutError:
+            pass
+        self._woken.clear()
+
+    async def run_once(self, registry: ConversationRegistry) -> SweepCounts:
+        tuning, now = self._tuning, self._clock()
+        for convo in registry.take_over(now, tuning.extract_after_s, tuning.memory_off_evict_s):
+            self.queue(convo.session_id, convo.user_id)
+        if now < self._paused_until:
+            return SweepCounts(0, 0, 0, 0, True)
+        quiet_before = self._utcnow() - timedelta(seconds=tuning.extract_after_s)
+        for waiting in await asyncio.to_thread(self._store.waiting, quiet_before):
+            if registry.get(str(waiting.id)) is None:
+                self.queue(str(waiting.id), waiting.user_id)
+
+        counts = {"extracted": 0, "refused": 0, "failed": 0, "set_aside": 0}
+        for user_id, pending in await self._by_user(registry):
+            for item, saved in pending:
+                if item.not_before > self._clock():
+                    break  # it awaits its retry, and this user's later sessions wait with it
+                if registry.get(str(item.id)) is not None:
+                    self._queue.pop(item.id, None)  # back in the registry: taken again when it's over
+                    continue
+                outcome = await self._extract(item, saved, registry)
+                if outcome == "paused":
+                    return SweepCounts(**counts, paused=True)
+                if outcome in counts:
+                    counts[outcome] += 1
+                if outcome == "set_aside":
+                    counts["failed"] += 1
+                if outcome == "failed":
+                    break  # set aside, it no longer holds this user's later sessions back
+        return SweepCounts(**counts, paused=False)
+
+    async def _by_user(self, registry: ConversationRegistry) -> list[tuple[UUID, list[tuple[_Pending, SavedSession | None]]]]:
+        """The queue, grouped by user, each user's sessions oldest first, users in order of their oldest session."""
+        loaded = []
+        for item in list(self._queue.values()):
+            saved = None
+            if registry.get(str(item.id)) is None:
+                saved = await asyncio.to_thread(self._store.load, item.id, item.user_id)
+            loaded.append((item, saved))
+        oldest = datetime.max.replace(tzinfo=timezone.utc)
+        loaded.sort(key=lambda pair: (pair[1].started_at if pair[1] else oldest, str(pair[0].id)))
+        users: dict[UUID, list] = {}
+        for item, saved in loaded:
+            users.setdefault(item.user_id, []).append((item, saved))
+        return list(users.items())
+
+    async def _extract(self, item: _Pending, saved: SavedSession | None, registry: ConversationRegistry) -> str:
+        """One session: "extracted", "refused", "skipped", "failed", "set_aside" or "paused"."""
+        started = time.perf_counter()
+        try:
+            prepared = await asyncio.to_thread(self._prepare, saved)
+            if prepared.write is None:
+                self._queue.pop(item.id, None)
+                return "skipped"
+            if registry.get(str(item.id)) is not None:
+                written = False  # resumed while the models ran: its new turns belong to it
+            else:
+                at, write_started = self._utcnow(), time.perf_counter()
+                written = await asyncio.to_thread(self._store.write, prepared.saved, prepared.write, at)
+                prepared.ms["write"] = _ms(write_started)
+        except _RateLimited:
+            self._paused_until = self._clock() + self._tuning.rate_limit_pause_s
+            logger.warning("session-end extraction paused for %.0f s: rate limited (session %s)",
+                           self._tuning.rate_limit_pause_s, item.id)
+            return "paused"
+        except Exception as e:
+            item.tries += 1
+            if item.tries >= EXTRACT_TRIES:
+                self._queue.pop(item.id, None)
+                self._set_aside.add(item.id)
+                logger.error("session-end extraction failed twice, set aside until restart: session %s: %s",
+                             item.id, type(e).__name__)
+                return "set_aside"
+            item.not_before = self._clock() + self._tuning.extract_retry_s
+            logger.warning("session-end extraction failed, retrying in %.0f s: session %s: %s",
+                           self._tuning.extract_retry_s, item.id, type(e).__name__)
+            return "failed"
+        self._queue.pop(item.id, None)
+        outcome = "extracted" if written else "refused"
+        write = prepared.write
+        logger.info(
+            "session-end extraction %s: session %s, %d turns, %d memories, %d pipeline rows, %d dropped for crisis, "
+            "summary %s, ms %s, total %d ms",
+            outcome, item.id, prepared.turns, len(write.memories), len(write.pipeline), prepared.crisis_dropped,
+            "yes" if write.summary else "no", " ".join(f"{k}={v}" for k, v in prepared.ms.items()), _ms(started),
+        )
+        return outcome
+
+    def _prepare(self, saved: SavedSession | None) -> _Prepared:
+        """Steps 1 to 8 of the design: everything but the write. Runs in a worker thread."""
+        if saved is None or saved.extracted or not saved.transcript:
+            return _Prepared(saved, None)
+        turns = len(saved.transcript)
+        if not any(r.get("speaker") == "user" for r in saved.transcript):
+            return _Prepared(saved, ExtractionWrite([], [], [], None), turns)
+        ms = {}
+        session, ids = extraction_session(saved.id, saved.mode, saved.started_at, saved.transcript)
+        t = time.perf_counter()
+        rows = self._store.pipeline(saved.user_id)
+        tz = self._store.timezone(saved.user_id)
+        ms["load"] = _ms(t)
+        t = time.perf_counter()
+        extraction = self._call(self._models.extract, session, [item for _, item in rows], tz)
+        ms["extract"] = _ms(t)
+        kept_, crisis = keep(extraction, session)
+        restored = restore_ids(kept_, ids)
+        t = time.perf_counter()
+        embeddings = self._call(self._models.embed, [m.text for m in restored.memories]) if restored.memories else []
+        ms["embed"] = _ms(t)
+        summary = None
+        if not crisis and (restored.memories or restored.pipeline):
+            t = time.perf_counter()
+            summary = self._call(self._models.summarize, restored.memories, restored.pipeline)
+            ms["summary"] = _ms(t)
+        row_of = {pipeline_ref(i): row_id for i, (row_id, _) in enumerate(rows)}
+        pipeline = [(item, row_of.get(item.replaces) if item.replaces else None) for item in restored.pipeline]
+        write = ExtractionWrite(restored.memories, embeddings, pipeline, summary)
+        return _Prepared(saved, write, turns, len(extraction.memories) - len(kept_.memories), ms)
+
+    @staticmethod
+    def _call(fn, *args):
+        try:
+            return fn(*args)
+        except Exception as e:
+            if is_rate_limited(e):
+                raise _RateLimited() from e
+            raise
+
+    @classmethod
+    def build(cls, settings: Settings, tuning: Tuning) -> "ExtractionJob":
+        """The real thing: its own database connection, and Gemini for extraction, embeddings and the summary."""
+        return cls(PostgresJobStore(settings.database_url, tuning.session_cap_s), GeminiModels(settings), tuning)
+
+
+def _ms(since: float) -> int:
+    return round((time.perf_counter() - since) * 1000)
+
+
+class PostgresJobStore:
+    """The job's own connection, never the live path's shared one. The scan runs as the owner and reads ids only.
+    Everything else runs as the session's user, so RLS applies."""
+
+    def __init__(self, database_url: str, cap_s: float):
+        self._url, self._cap_s = database_url, cap_s
+        self._conn: psycopg.Connection | None = None
+
+    def _run(self, work):
+        # A pooler can drop an idle connection between sweeps. Every work is one transaction or a read, so once more is safe.
+        for attempt in (1, 2):
+            if self._conn is None or self._conn.closed or self._conn.broken:
+                self._conn = store.connect(self._url, statement_timeout_ms=STATEMENT_TIMEOUT_MS)
+            try:
+                return work(self._conn)
+            except psycopg.OperationalError:
+                self._conn.close()
+                if attempt == 2:
+                    raise
+
+    def _as_user(self, user_id: UUID, call):
+        def work(conn):
+            with store.as_user(conn, user_id):
+                return call(conn)
+
+        return self._run(work)
+
+    def waiting(self, quiet_before):
+        return self._run(lambda conn: store.waiting_sessions(conn, quiet_before, self._cap_s))
+
+    def load(self, session_id, user_id):
+        return self._as_user(user_id, lambda conn: store.load_saved_session(conn, session_id))
+
+    def pipeline(self, user_id):
+        return self._as_user(user_id, lambda conn: store.current_pipeline(conn, user_id))
+
+    def timezone(self, user_id):
+        return self._as_user(user_id, lambda conn: store.user_timezone(conn, user_id))
+
+    def write(self, saved, write, at):
+        return self._as_user(saved.user_id, lambda conn: store.write_extraction(
+            conn, saved.user_id, saved.id, len(saved.transcript), write, at, version=saved.version,
+        ))
+
+
+class GeminiModels:
+    """extract() with the prompt E1 measures, document embeddings, and the summary on its own model."""
+
+    def __init__(self, settings: Settings):
+        self._settings = settings
+
+    def extract(self, session, pipeline, timezone):
+        return extract.extract(session, pipeline, timezone, self._settings)
+
+    def embed(self, texts):
+        return embed_texts(texts, "document", self._settings)
+
+    def summarize(self, memories, pipeline):
+        return summary.summarize(memories, pipeline, self._settings)

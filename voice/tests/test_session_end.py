@@ -110,3 +110,357 @@ def test_the_extraction_prompt_is_the_one_e1_measured():
     # Changing extract.md means a full E1 rerun (memory-evals skill): 30 Flash calls.
     digest = hashlib.sha256(extract.prompt_text().encode()).hexdigest()
     assert digest == "33628bc10c476d979483ced746b8779d8c0a77d8bddf8a85c2c38a7db15bd6e1"
+
+
+# ---------- the job ----------
+
+import asyncio  # noqa: E402
+import logging  # noqa: E402
+from dataclasses import replace  # noqa: E402
+from datetime import timedelta  # noqa: E402
+from uuid import uuid4  # noqa: E402
+
+from google.genai import errors  # noqa: E402
+
+from app.conversation import Conversation, ConversationRegistry  # noqa: E402
+from app.memory.session_end import ExtractionJob, SweepCounts  # noqa: E402
+from app.memory.store import SavedSession, WaitingSession  # noqa: E402
+from tests.voice_fakes import FAST  # noqa: E402
+
+USER = UUID("6f1c2c1e-3d1a-4a52-9a43-0b7f2a1f9e10")
+OTHER = UUID("0b7f2a1f-9e10-4a52-9a43-6f1c2c1e3d1a")
+T0 = datetime(2026, 12, 10, 4, tzinfo=timezone.utc)
+TALK = [record(1, "wren", "Hi, I'm Wren, an AI. How's the search going?"),
+        record(2, "user", "I built a chatbot for a revenue cycle company. Sprout moved my screen to Friday."),
+        record(3, "wren", "That's a strong story.")]
+STORY_TEXT = "The user built a chatbot for a revenue cycle company."
+SUMMARY = "The user practiced the revenue cycle chatbot story."
+ROW = UUID("11111111-2222-3333-4444-555555555555")
+BOOKED = PipelineItem("Sprout Social", "BDR", "recruiter screen", "2026-12-12", "11:00", "", (), None)
+RATE_LIMITED = errors.ClientError(429, {"error": {"code": 429, "message": "quota", "status": "RESOURCE_EXHAUSTED"}})
+
+
+def saved(session_id=SID, user=USER, transcript=TALK, mode="checkin", started=STARTED) -> SavedSession:
+    return SavedSession(session_id, user, mode, started, transcript, False, "v1")
+
+
+def kept(*, replaces=None, memory_turns=("aff96a67:t02",), pipeline=True) -> Extraction:
+    """What extract() returns for TALK: ids as the model saw them."""
+    items = [PipelineItem("Sprout Social", "BDR", "recruiter screen", "2026-12-14", "11:00", "", ("aff96a67:t02",), replaces)]
+    return Extraction([ExtractedMemory("story", STORY_TEXT, ("chatbot",), 5, memory_turns)], items if pipeline else [])
+
+
+class FakeStore:
+    def __init__(self, *sessions: SavedSession, pipeline=(), tz="America/Chicago"):
+        self.sessions = {s.id: s for s in sessions}
+        self.waiting_list: list[WaitingSession] = []
+        self.rows = list(pipeline)
+        self.tz = tz
+        self.writes: list[tuple[SavedSession, object, datetime]] = []
+        self.refuse = False
+
+    def waiting(self, quiet_before):
+        self.quiet_before = quiet_before
+        return list(self.waiting_list)
+
+    def load(self, session_id, user_id):
+        found = self.sessions.get(session_id)
+        return found if found and found.user_id == user_id else None
+
+    def pipeline(self, user_id):
+        return list(self.rows)
+
+    def timezone(self, user_id):
+        return self.tz
+
+    def write(self, saved_session, write, at):
+        self.writes.append((saved_session, write, at))
+        if self.refuse:
+            return False
+        self.sessions[saved_session.id] = replace(saved_session, extracted=True)
+        return True
+
+
+class FakeModels:
+    def __init__(self, *results, summary=SUMMARY):
+        self.results = list(results) or [kept()]
+        self.summary = summary
+        self.extract_calls, self.embed_calls, self.summary_calls = [], [], []
+
+    def extract(self, session, pipeline, timezone):
+        self.extract_calls.append((session, pipeline, timezone))
+        result = self.results.pop(0) if len(self.results) > 1 else self.results[0]
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    def embed(self, texts):
+        self.embed_calls.append(list(texts))
+        return [[0.5, 0.5] for _ in texts]
+
+    def summarize(self, memories, pipeline):
+        self.summary_calls.append((memories, pipeline))
+        if isinstance(self.summary, BaseException):
+            raise self.summary
+        return self.summary
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+    def utc(self):
+        return T0 + timedelta(seconds=self.t)
+
+
+def job_with(store, models, clock=None):
+    clock = clock or Clock()
+    return ExtractionJob(store, models, FAST, clock=clock, utcnow=clock.utc), clock
+
+
+def sweep(job, registry=None):
+    return asyncio.run(job.run_once(registry or ConversationRegistry()))
+
+
+def test_a_finished_session_is_extracted_written_and_summarized():
+    store, models = FakeStore(saved()), FakeModels()
+    job, clock = job_with(store, models)
+    job.queue(str(SID), USER)
+    assert sweep(job) == SweepCounts(extracted=1, refused=0, failed=0, set_aside=0, paused=False)
+    ((read, write, at),) = store.writes
+    assert read == saved() and at == clock.utc()
+    assert [(m.text, m.source_turns) for m in write.memories] == [(STORY_TEXT, (f"{SID}:t02",))]
+    assert write.embeddings == [[0.5, 0.5]] and models.embed_calls == [[STORY_TEXT]]
+    assert [(item.company, item.source_turns) for item, _ in write.pipeline] == [("Sprout Social", (f"{SID}:t02",))]
+    assert write.summary == SUMMARY
+    assert sweep(job) == SweepCounts(0, 0, 0, 0, False)  # done, and not queued again
+
+
+def test_the_job_calls_extract_with_eval_shaped_ids_and_the_mock_mode():
+    # Parity with E1: the unchanged prompt (pinned above), eval-shaped ids, and "mock" for a check-in with a mock in it.
+    transcript = TALK + [record(4, "user", "Can we practice for Sprout?"), record(5, "wren", "Okay, stepping into role.", mock=1)]
+    store, models = FakeStore(saved(transcript=transcript), pipeline=[(ROW, BOOKED)]), FakeModels()
+    job, _ = job_with(store, models)
+    job.queue(str(SID), USER)
+    sweep(job)
+    ((session, pipeline, tz),) = models.extract_calls
+    assert session.id == "aff96a67" and session.mode == "mock" and session.started_at == STARTED
+    assert [t.id for t in session.turns] == [f"aff96a67:t{n:02d}" for n in range(1, 6)]
+    assert pipeline == [BOOKED] and tz == "America/Chicago"
+
+
+def test_a_session_with_no_user_turn_is_marked_without_a_model_call():
+    store, models = FakeStore(saved(transcript=TALK[:1])), FakeModels()
+    job, _ = job_with(store, models)
+    job.queue(str(SID), USER)
+    assert sweep(job).extracted == 1
+    ((_, write, _),) = store.writes
+    assert (write.memories, write.embeddings, write.pipeline, write.summary) == ([], [], [], None)
+    assert models.extract_calls == [] and models.summary_calls == []
+
+
+def test_a_session_with_no_turns_or_already_extracted_is_left_alone():
+    empty, done = saved(transcript=[]), replace(saved(session_id=uuid4()), extracted=True)
+    store, models = FakeStore(empty, done), FakeModels()
+    job, _ = job_with(store, models)
+    job.queue(str(empty.id), USER)
+    job.queue(str(done.id), USER)
+    assert sweep(job) == SweepCounts(0, 0, 0, 0, False)
+    assert store.writes == [] and models.extract_calls == []
+
+
+def test_a_crisis_session_gets_no_summary():
+    transcript = [record(1, "wren", "How's the week?"), record(2, "user", "Honestly, some days I want to die."),
+                  record(3, "user", "I built a chatbot for a revenue cycle company.")]
+    extraction = Extraction(
+        [ExtractedMemory("vibe", "The user said some days are hard.", (), 3, ("aff96a67:t02",)),
+         ExtractedMemory("story", STORY_TEXT, (), 5, ("aff96a67:t03",))],
+        [PipelineItem("Sprout Social", "BDR", "recruiter screen", "2026-12-14", "", "", ("aff96a67:t02",), None)],
+    )
+    store, models = FakeStore(saved(transcript=transcript)), FakeModels(extraction)
+    job, _ = job_with(store, models)
+    job.queue(str(SID), USER)
+    assert sweep(job).extracted == 1
+    ((_, write, _),) = store.writes
+    assert [m.text for m in write.memories] == [STORY_TEXT]
+    assert len(write.pipeline) == 1  # pipeline items stay
+    assert write.summary is None and models.summary_calls == []
+
+
+def test_nothing_kept_means_no_summary_call():
+    store, models = FakeStore(saved()), FakeModels(Extraction([], []))
+    job, _ = job_with(store, models)
+    job.queue(str(SID), USER)
+    assert sweep(job).extracted == 1
+    assert store.writes[0][1].summary is None and models.summary_calls == [] and models.embed_calls == []
+
+
+def test_replaces_maps_to_the_row_id_shown_as_that_p_ref():
+    later = UUID("99999999-2222-3333-4444-555555555555")
+    other = PipelineItem("Corvid Labs", "", "panel", "2026-12-20", "", "", (), None)
+    store = FakeStore(saved(), pipeline=[(ROW, BOOKED), (later, other)])
+    models = FakeModels(Extraction([], [
+        PipelineItem("Sprout Social", "BDR", "recruiter screen", "2026-12-14", "11:00", "", ("aff96a67:t02",), "P1"),
+        PipelineItem("Corvid Labs", "", "final round", "2026-12-22", "", "", ("aff96a67:t02",), "P2"),
+        PipelineItem("Quillbase", "", "applied", "", "", "", ("aff96a67:t02",), None),
+    ]))
+    job, _ = job_with(store, models)
+    job.queue(str(SID), USER)
+    sweep(job)
+    assert [(item.company, row) for item, row in store.writes[0][1].pipeline] == [
+        ("Sprout Social", ROW), ("Corvid Labs", later), ("Quillbase", None),
+    ]
+
+
+def test_a_failure_retries_once_after_extract_retry_s_then_sets_aside():
+    store, models = FakeStore(saved()), FakeModels(RuntimeError("flash broke"))
+    job, clock = job_with(store, models)
+    job.queue(str(SID), USER)
+    assert sweep(job) == SweepCounts(0, 0, 1, 0, False)
+    assert sweep(job) == SweepCounts(0, 0, 0, 0, False)  # not before extract_retry_s
+    assert len(models.extract_calls) == 1
+    clock.t += FAST.extract_retry_s
+    assert sweep(job) == SweepCounts(0, 0, 1, 1, False)
+    assert len(models.extract_calls) == 2
+    # Set aside until a restart, even when the database still lists it as waiting.
+    store.waiting_list = [WaitingSession(SID, USER, STARTED)]
+    clock.t += 1000
+    assert sweep(job) == SweepCounts(0, 0, 0, 0, False)
+    assert len(models.extract_calls) == 2 and store.writes == []
+
+
+def test_a_rate_limit_pauses_the_job_without_a_failure():
+    store, models = FakeStore(saved()), FakeModels(RATE_LIMITED, kept())
+    job, clock = job_with(store, models)
+    job.queue(str(SID), USER)
+    assert sweep(job) == SweepCounts(0, 0, 0, 0, True)
+    clock.t += FAST.rate_limit_pause_s - 0.01
+    assert sweep(job) == SweepCounts(0, 0, 0, 0, True)
+    assert len(models.extract_calls) == 1 and store.writes == []
+    clock.t += 0.01
+    assert sweep(job) == SweepCounts(1, 0, 0, 0, False)
+    assert len(store.writes) == 1
+
+
+def test_a_rate_limited_summary_pauses_too_and_writes_nothing():
+    store, models = FakeStore(saved()), FakeModels(summary=RATE_LIMITED)
+    job, clock = job_with(store, models)
+    job.queue(str(SID), USER)
+    assert sweep(job) == SweepCounts(0, 0, 0, 0, True)
+    assert store.writes == []
+    models.summary = SUMMARY
+    clock.t += FAST.rate_limit_pause_s
+    assert sweep(job).extracted == 1 and store.writes[0][1].summary == SUMMARY
+
+
+def test_a_refused_write_requeues_without_counting_a_failure():
+    # A late save or a resume moved the session after it was read: it waits for a later sweep.
+    store, models = FakeStore(saved()), FakeModels()
+    store.refuse = True
+    job, _ = job_with(store, models)
+    job.queue(str(SID), USER)
+    assert sweep(job) == SweepCounts(0, 1, 0, 0, False)
+    store.refuse = False
+    store.waiting_list = [WaitingSession(SID, USER, STARTED)]
+    assert sweep(job) == SweepCounts(1, 0, 0, 0, False)
+
+
+def test_a_users_later_session_waits_while_an_earlier_one_awaits_its_retry():
+    first, second = saved(), saved(session_id=uuid4(), started=STARTED + timedelta(hours=1))
+    theirs = saved(session_id=uuid4(), user=OTHER, started=STARTED + timedelta(minutes=30))
+    store = FakeStore(first, second, theirs)
+    models = FakeModels(RuntimeError("flash broke"), kept(), kept(), kept())
+    job, clock = job_with(store, models)
+    for s in (second, first, theirs):  # queued out of order: oldest goes first anyway
+        job.queue(str(s.id), s.user_id)
+    assert sweep(job) == SweepCounts(1, 0, 1, 0, False)
+    assert [w[0].id for w in store.writes] == [theirs.id]  # the other user goes ahead
+    clock.t += FAST.extract_retry_s
+    assert sweep(job) == SweepCounts(2, 0, 0, 0, False)
+    assert [w[0].id for w in store.writes] == [theirs.id, first.id, second.id]
+
+
+def test_conversations_the_registry_says_are_over_are_extracted():
+    store, models = FakeStore(saved()), FakeModels()
+    job, _ = job_with(store, models)
+    registry = ConversationRegistry()
+    registry.put(Conversation(session_id=str(SID), user_id=USER, mode="checkin", tz="UTC", ended=True))
+    off = Conversation(session_id=str(uuid4()), user_id=USER, mode="checkin", tz="UTC", ended=True, has_row=False)
+    registry.put(off)
+    assert sweep(job, registry).extracted == 1
+    assert registry.get(str(SID)) is None
+    assert [w[0].id for w in store.writes] == [SID]  # memory off: never queued
+
+
+def test_a_session_back_in_the_registry_is_skipped():
+    store, models = FakeStore(saved()), FakeModels()
+    job, _ = job_with(store, models)
+    job.queue(str(SID), USER)
+    registry = ConversationRegistry()
+    registry.put(Conversation(session_id=str(SID), user_id=USER, mode="checkin", tz="UTC", sockets=1))  # resumed
+    assert sweep(job, registry) == SweepCounts(0, 0, 0, 0, False)
+    assert models.extract_calls == [] and store.writes == []
+
+
+def test_a_session_resumed_while_it_was_being_extracted_isnt_written():
+    store = FakeStore(saved())
+    registry = ConversationRegistry()
+
+    class ResumedMidway(FakeModels):
+        def summarize(self, memories, pipeline):
+            registry.put(Conversation(session_id=str(SID), user_id=USER, mode="checkin", tz="UTC", sockets=1))
+            return super().summarize(memories, pipeline)
+
+    job, _ = job_with(store, ResumedMidway())
+    job.queue(str(SID), USER)
+    assert sweep(job, registry) == SweepCounts(0, 1, 0, 0, False)
+    assert store.writes == []
+
+
+def test_database_sessions_already_in_the_registry_are_not_double_queued():
+    store, models = FakeStore(saved()), FakeModels()
+    store.waiting_list = [WaitingSession(SID, USER, STARTED)]
+    job, clock = job_with(store, models)
+    registry = ConversationRegistry()
+    registry.put(Conversation(session_id=str(SID), user_id=USER, mode="checkin", tz="UTC", sockets=1))
+    assert sweep(job, registry) == SweepCounts(0, 0, 0, 0, False)
+    assert store.quiet_before == clock.utc() - timedelta(seconds=FAST.extract_after_s)
+    registry = ConversationRegistry()
+    job.queue(str(SID), USER)  # the registry hands it over and the scan lists it too: extracted once
+    assert sweep(job, registry).extracted == 1 and len(models.extract_calls) == 1
+
+
+def test_a_bad_session_id_is_ignored():
+    job, _ = job_with(FakeStore(), FakeModels())
+    job.queue("not-a-uuid", USER)
+    assert sweep(job) == SweepCounts(0, 0, 0, 0, False)
+
+
+def test_logs_never_carry_words(caplog):
+    caplog.set_level(logging.INFO, logger="app.memory.session_end")
+    store, models = FakeStore(saved()), FakeModels()
+    job, _ = job_with(store, models)
+    job.queue(str(SID), USER)
+    sweep(job)
+    failing, _ = job_with(FakeStore(saved()), FakeModels(RuntimeError(f"echoing {STORY_TEXT}")))
+    failing.queue(str(SID), USER)
+    sweep(failing)
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert str(SID) in logged and "extracted" in logged
+    for words in ("chatbot", "revenue", "Sprout", SUMMARY, "Wren, an AI"):
+        assert words not in logged
+
+
+def test_once_a_session_is_set_aside_the_users_later_sessions_go_ahead():
+    first, second = saved(), saved(session_id=uuid4(), started=STARTED + timedelta(hours=1))
+    store = FakeStore(first, second)
+    job, clock = job_with(store, FakeModels(RuntimeError("broke"), RuntimeError("broke again"), kept()))
+    job.queue(str(first.id), USER)
+    job.queue(str(second.id), USER)
+    assert sweep(job) == SweepCounts(0, 0, 1, 0, False)
+    clock.t += FAST.extract_retry_s
+    assert sweep(job) == SweepCounts(1, 0, 1, 1, False)
+    assert [w[0].id for w in store.writes] == [second.id]
