@@ -50,3 +50,20 @@ def test_the_gemini_client_gives_up_instead_of_waiting_forever(monkeypatch):
         llm._client.cache_clear()
     assert made["api_key"] == "key"
     assert made["http_options"].timeout >= 30_000  # ms, above extraction's 10-20 s calls; the SDK default is none
+
+
+def test_generate_json_can_ask_another_model(monkeypatch):
+    sent = _fake_client(monkeypatch, '{"questions": []}')
+    llm.generate_json("PROMPT", Reply, SETTINGS, model="lite-model")
+    assert sent["model"] == "lite-model"
+    llm.generate_json("PROMPT", Reply, SETTINGS, model=None)
+    assert sent["model"] == "flash-model"
+
+
+def test_is_rate_limited_only_for_429():
+    from google.genai import errors
+
+    assert llm.is_rate_limited(errors.ClientError(429, {"error": {"code": 429, "message": "quota", "status": "RESOURCE_EXHAUSTED"}}))
+    assert not llm.is_rate_limited(errors.ClientError(400, {"error": {"code": 400, "message": "bad", "status": "INVALID_ARGUMENT"}}))
+    assert not llm.is_rate_limited(errors.ServerError(503, {"error": {"code": 503, "message": "busy", "status": "UNAVAILABLE"}}))
+    assert not llm.is_rate_limited(RuntimeError("429"))

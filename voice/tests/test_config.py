@@ -36,3 +36,14 @@ def test_missing_setting_names_the_variable(monkeypatch, no_env_file):
     monkeypatch.setenv("DATABASE_URL", "  ")
     with pytest.raises(config.MissingSetting, match="DATABASE_URL"):
         config.load_settings()
+
+
+def test_summary_model_is_optional(monkeypatch, no_env_file):
+    for name in NAMES:
+        monkeypatch.setenv(name, "x")
+    monkeypatch.delenv("GEMINI_SUMMARY_MODEL", raising=False)
+    assert config.load_settings().gemini_summary_model == ""
+    monkeypatch.setenv("GEMINI_SUMMARY_MODEL", " lite-model ")
+    assert config.load_settings().gemini_summary_model == "lite-model"
+    # Settings built without it, as tests and tools do, still work.
+    assert config.Settings("k", "flash", "embed", "groq", "rewrite", "db", "url", "secret").gemini_summary_model == ""

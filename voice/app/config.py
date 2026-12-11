@@ -25,6 +25,7 @@ class Settings:
     database_url: str
     supabase_url: str
     supabase_secret_key: str
+    gemini_summary_model: str = ""  # the session summary's model. Empty: gemini_flash_model
 
 
 def _require(name: str) -> str:
@@ -45,6 +46,7 @@ def load_settings() -> Settings:
         database_url=_require("DATABASE_URL"),
         supabase_url=_require("SUPABASE_URL"),
         supabase_secret_key=_require("SUPABASE_SECRET_KEY"),
+        gemini_summary_model=os.environ.get("GEMINI_SUMMARY_MODEL", "").strip(),
     )
 
 

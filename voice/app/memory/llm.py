@@ -4,7 +4,7 @@ from functools import lru_cache
 from typing import TypeVar
 
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 from pydantic import BaseModel
 
 from app.config import Settings
@@ -25,12 +25,17 @@ def client(settings: Settings) -> genai.Client:
     return _client(settings.gemini_api_key)
 
 
-def generate_json(prompt: str, schema: type[T], settings: Settings) -> T:
-    """One structured-output call. No temperature: newer Flash models deprecate it,
-    and the eval harness caches outputs instead."""
+def generate_json(prompt: str, schema: type[T], settings: Settings, *, model: str | None = None) -> T:
+    """One structured-output call, on Flash unless another model is named. No temperature: newer Flash
+    models deprecate it, and the eval harness caches outputs instead."""
     response = client(settings).models.generate_content(
-        model=settings.gemini_flash_model,
+        model=model or settings.gemini_flash_model,
         contents=prompt,
         config=types.GenerateContentConfig(response_mime_type="application/json", response_schema=schema),
     )
     return schema.model_validate_json(response.text)
+
+
+def is_rate_limited(error: BaseException) -> bool:
+    """A free-tier rate limit (429), which is a reason to wait, not a failure of the call."""
+    return isinstance(error, errors.APIError) and error.code == 429
