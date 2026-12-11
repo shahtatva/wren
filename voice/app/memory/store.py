@@ -11,6 +11,7 @@ keeps its own copy of these tables in a separate schema (evals/schema.py).
 import json
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date, datetime, time
 from uuid import UUID
 
@@ -19,8 +20,8 @@ from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from app.memory.types import (
-    ExtractedMemory, FeedbackNote, InterviewFields, KnownInterview, KnownMemory, Knows, PipelineEntry, Profile, SearchHit,
-    Session, Source,
+    ExtractedMemory, FeedbackNote, InterviewFields, KnownInterview, KnownMemory, Knows, PipelineEntry, PipelineItem, Profile,
+    SearchHit, Session, Source,
 )
 
 # hybrid_search() ranking parameters a caller may set, and their SQL types.
@@ -226,8 +227,11 @@ def end_session(conn: psycopg.Connection, session_id: UUID, ended_at: datetime, 
 def load_transcript(
     conn: psycopg.Connection, session_id: UUID, *, schema: str = "public"
 ) -> tuple[str, datetime, list[dict]] | None:
-    """The session's mode, start time and transcript, or None if it isn't there (or isn't yours)."""
-    query = sql.SQL("select mode, started_at, transcript from {} where id = %s").format(sql.Identifier(schema, "sessions"))
+    """The session's mode, start time and transcript, to resume it. None if it isn't there (or isn't yours), or if it
+    was extracted: a session is never extracted twice, so what's said next goes in a new one."""
+    query = sql.SQL("select mode, started_at, transcript from {} where id = %s and extracted_at is null").format(
+        sql.Identifier(schema, "sessions")
+    )
     row = conn.execute(query, (session_id,)).fetchone()
     return (row[0], row[1], list(row[2])) if row else None
 
@@ -434,3 +438,140 @@ def update_profile(conn: psycopg.Connection, user_id: UUID, changes: Mapping[str
     else:
         conn.execute(sql.SQL("insert into {} (user_id) values (%s) on conflict (user_id) do nothing").format(table), (user_id,))
     return load_profile(conn, user_id, schema=schema)
+
+
+# ---------- session-end extraction (memory/session_end.py) ----------
+
+
+@dataclass(frozen=True)
+class WaitingSession:
+    id: UUID
+    user_id: UUID
+    started_at: datetime
+
+
+@dataclass(frozen=True)
+class SavedSession:
+    id: UUID
+    user_id: UUID
+    mode: str
+    started_at: datetime
+    transcript: list[dict]
+    extracted: bool
+
+
+@dataclass(frozen=True)
+class ExtractionWrite:
+    memories: list[ExtractedMemory]  # source_turns are the saved (full) turn ids
+    embeddings: list[list[float]]
+    pipeline: list[tuple[PipelineItem, UUID | None]]  # each item, and the id of the row it replaces
+    summary: str | None
+
+
+def waiting_sessions(conn: psycopg.Connection, quiet_before: datetime, cap_s: float, *, schema: str = "public") -> list[WaitingSession]:
+    """Sessions extraction hasn't reached: they have a user turn, aren't extracted, and went quiet before
+    quiet_before. Quiet counts from ended_at, or, when the server died before writing it, from the session cap
+    after the start. Oldest first. Runs as the owner, across users, and reads ids only."""
+    query = sql.SQL(
+        "select id, user_id, started_at from {} where extracted_at is null"
+        " and transcript @> '[{{\"speaker\": \"user\"}}]'::jsonb"
+        " and (ended_at < %(quiet)s or (ended_at is null and started_at + make_interval(secs => %(cap)s) < %(quiet)s))"
+        " order by started_at, id"
+    ).format(sql.Identifier(schema, "sessions"))
+    return [WaitingSession(*row) for row in conn.execute(query, {"quiet": quiet_before, "cap": cap_s}).fetchall()]
+
+
+def load_saved_session(conn: psycopg.Connection, session_id: UUID, *, schema: str = "public") -> SavedSession | None:
+    query = sql.SQL(
+        "select id, user_id, mode, started_at, transcript, extracted_at is not null from {} where id = %s"
+    ).format(sql.Identifier(schema, "sessions"))
+    row = conn.execute(query, (session_id,)).fetchone()
+    return SavedSession(row[0], row[1], row[2], row[3], list(row[4]), row[5]) if row else None
+
+
+def current_pipeline(conn: psycopg.Connection, user_id: UUID, *, schema: str = "public") -> list[tuple[UUID, PipelineItem]]:
+    """Every current pipeline row as extraction reads it, in a stable order, so P1, P2 ... map back to row ids."""
+    query = sql.SQL(
+        "select id, company, role, stage, next_date, next_time, notes from {} where user_id = %s and superseded_by is null "
+        "order by next_date nulls last, next_time nulls last, company, id"
+    ).format(sql.Identifier(schema, "pipeline"))
+    return [
+        (id, PipelineItem(
+            company, role or "", stage, next_date.isoformat() if next_date else "",
+            next_time.strftime("%H:%M") if next_time else "", notes or "", (), None,
+        ))
+        for id, company, role, stage, next_date, next_time, notes in conn.execute(query, (user_id,)).fetchall()
+    ]
+
+
+def user_timezone(conn: psycopg.Connection, user_id: UUID, *, schema: str = "public") -> str:
+    """The profile's zone, or UTC with no profile."""
+    query = sql.SQL("select timezone from {} where user_id = %s").format(sql.Identifier(schema, "profiles"))
+    row = conn.execute(query, (user_id,)).fetchone()
+    return row[0] if row else "UTC"
+
+
+def _real_date(text: str) -> date | None:
+    try:
+        return date.fromisoformat(text) if text else None
+    except ValueError:
+        return None
+
+
+def _real_time(text: str) -> time | None:
+    try:
+        return time.fromisoformat(text) if text else None
+    except ValueError:
+        return None
+
+
+def write_extraction(
+    conn: psycopg.Connection, user_id: UUID, session_id: UUID, turn_count: int, write: ExtractionWrite, at: datetime,
+    *, schema: str = "public",
+) -> bool:
+    """Save what extraction kept and mark the session extracted, all or nothing. Run inside as_user(), so RLS
+    applies to every write.
+
+    False, with nothing written, unless the session is the user's, isn't extracted yet, and still has the
+    turn_count turns the job read: a reconnect may have added turns since, and the session then waits for a
+    later sweep. A pipeline item that replaces a row supersedes it while that row is still current. A row the
+    owner deleted meanwhile is simply gone, and the new row stands alone. When two items replace the same row,
+    the later supersedes the earlier."""
+    sessions, pipeline = sql.Identifier(schema, "sessions"), sql.Identifier(schema, "pipeline")
+    with conn.transaction():
+        row = conn.execute(
+            sql.SQL(
+                "select extracted_at is null, jsonb_array_length(transcript) from {} where id = %s and user_id = %s for update"
+            ).format(sessions),
+            (session_id, user_id),
+        ).fetchone()
+        if row is None or not row[0] or row[1] != turn_count:
+            return False
+        insert_memories(conn, user_id, session_id, write.memories, write.embeddings, schema=schema)
+        insert = sql.SQL(
+            "insert into {} (user_id, company, role, stage, next_date, next_time, notes, source_session) "
+            "values (%s, %s, %s, %s, %s, %s, %s, %s) returning id"
+        ).format(pipeline)
+        supersede = sql.SQL(
+            "update {} set superseded_by = %s where id = %s and user_id = %s and superseded_by is null"
+        ).format(pipeline)
+        latest: dict[UUID, UUID] = {}  # a replaced row's id -> the newest row that replaces it
+        for item, replaces in write.pipeline:
+            new_id = conn.execute(insert, (
+                user_id, item.company, item.role or None, item.stage, _real_date(item.next_date), _real_time(item.next_time),
+                item.notes or None, session_id,
+            )).fetchone()[0]
+            if replaces is not None:
+                conn.execute(supersede, (new_id, latest.get(replaces, replaces), user_id))
+                latest[replaces] = new_id
+        conn.execute(
+            sql.SQL("update {} set summary = %s, extracted_at = %s where id = %s").format(sessions),
+            (write.summary, at, session_id),
+        )
+    return True
+
+
+def reopen_session(conn: psycopg.Connection, session_id: UUID, *, schema: str = "public") -> None:
+    """A resumed session is live again, so the database never calls it finished."""
+    query = sql.SQL("update {} set ended_at = null where id = %s").format(sql.Identifier(schema, "sessions"))
+    conn.execute(query, (session_id,))

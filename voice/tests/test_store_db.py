@@ -20,8 +20,12 @@ from app.memory.live import load_background
 from app.memory.store import (
     age_confirmed,
     append_turns,
+    ExtractionWrite,
+    SavedSession,
+    WaitingSession,
     confirm_age,
     as_user,
+    current_pipeline,
     delete_interview,
     delete_memory,
     end_session,
@@ -29,11 +33,13 @@ from app.memory.store import (
     insert_memories,
     load_knows,
     load_profile,
+    load_saved_session,
     load_transcript,
     mark_superseded,
     pipeline_between,
     previous_session,
     recent_feedback,
+    reopen_session,
     save_session,
     schema_ready,
     start_session,
@@ -41,8 +47,13 @@ from app.memory.store import (
     update_memory_text,
     update_profile,
     user_exists,
+    user_timezone,
+    waiting_sessions,
+    write_extraction,
 )
-from app.memory.types import ExtractedMemory, FeedbackNote, InterviewFields, KnownMemory, Knows, Profile, Source
+from app.memory.types import (
+    ExtractedMemory, FeedbackNote, InterviewFields, KnownMemory, Knows, PipelineItem, Profile, Source,
+)
 from app.voice.tuning import Tuning
 
 pytestmark = pytest.mark.skipif(os.environ.get("WREN_DB_TESTS") != "1", reason="set WREN_DB_TESTS=1 to run database tests")
@@ -457,3 +468,180 @@ def test_knows_reads_and_changes_only_the_callers_rows(db):
             assert delete_interview(conn, user, interview) is False
     assert conn.execute("select text from public.memories where id = %s", (memory,)).fetchone()[0] == "A's memory."
     assert _count(conn, "pipeline", a) == 1
+
+
+
+# ---------- session-end extraction ----------
+
+TALK = [{"id": "x:t01", "speaker": "wren", "text": "Hi, I'm Wren, an AI."},
+        {"id": "x:t02", "speaker": "user", "text": "I built a chatbot for a revenue cycle company."}]
+
+
+def _talk(conn, user, *, started=NOW, ended=None, transcript=TALK, extracted=None, mode="checkin"):
+    query = (
+        "insert into public.sessions (user_id, mode, started_at, ended_at, transcript, extracted_at) "
+        "values (%s, %s, %s, %s, %s, %s) returning id"
+    )
+    return conn.execute(query, (user, mode, started, ended, Jsonb(transcript), extracted)).fetchone()[0]
+
+
+def _session_row(conn, session_id):
+    return conn.execute(
+        "select summary, extracted_at, ended_at from public.sessions where id = %s", (session_id,)
+    ).fetchone()
+
+
+def _sprout(*turns, replaces="P1", day="2026-10-23", at="11:00") -> PipelineItem:
+    return PipelineItem("Sprout Social", "BDR", "recruiter screen", day, at, "", turns, replaces)
+
+
+STORY = ExtractedMemory("story", "The user built a chatbot for a revenue cycle company.", ("chatbot",), 5, ("x:t02",))
+
+
+def test_waiting_sessions_finds_only_quiet_unextracted_sessions_with_a_user_turn(db):
+    conn, a, b = db
+    wren_only = TALK[:1]
+    quiet = _talk(conn, a, started=NOW - timedelta(minutes=30), ended=NOW - timedelta(minutes=6))
+    _talk(conn, a, started=NOW - timedelta(minutes=20), ended=NOW - timedelta(minutes=1))  # still settling
+    _talk(conn, a, started=NOW - timedelta(minutes=40), ended=NOW - timedelta(minutes=30), extracted=NOW)
+    _talk(conn, a, started=NOW - timedelta(minutes=35), ended=NOW - timedelta(minutes=30), transcript=wren_only)
+    unended = _talk(conn, b, started=NOW - timedelta(minutes=51))  # the server died before ended_at: the 45-minute cap
+    _talk(conn, b, started=NOW - timedelta(minutes=45))  # unended and inside the cap plus five quiet minutes
+    found = [w for w in waiting_sessions(conn, NOW - timedelta(minutes=5), 2700.0) if w.user_id in (a, b)]
+    assert found == [
+        WaitingSession(unended, b, NOW - timedelta(minutes=51)),
+        WaitingSession(quiet, a, NOW - timedelta(minutes=30)),
+    ]
+
+
+def test_saved_session_pipeline_and_time_zone_load_as_the_user(db):
+    conn, a, _ = db
+    session_id = _talk(conn, a, mode="checkin")
+    later, sooner = _interview(conn, a, 20), _interview(conn, a, 14)
+    conn.execute("update public.pipeline set next_time = null, notes = 'panel of four' where id = %s", (later,))
+    undated = conn.execute(
+        "insert into public.pipeline (user_id, company, stage) values (%s, 'Corvid Labs', 'applied') returning id", (a,)
+    ).fetchone()[0]
+    with as_user(conn, a):
+        saved = load_saved_session(conn, session_id)
+        pipeline = current_pipeline(conn, a)
+        assert user_timezone(conn, a) == "UTC"  # no profile yet
+        conn.execute("insert into public.profiles (user_id, timezone) values (%s, 'America/Chicago')", (a,))
+        assert user_timezone(conn, a) == "America/Chicago"
+    assert saved == SavedSession(session_id, a, "checkin", NOW, TALK, False)
+    assert [row_id for row_id, _ in pipeline] == [sooner, later, undated]
+    assert pipeline[1][1] == PipelineItem("Sprout Social", "BDR", "recruiter screen", "2026-11-20", "", "panel of four", (), None)
+    assert pipeline[2][1] == PipelineItem("Corvid Labs", "", "applied", "", "", "", (), None)
+
+
+def test_write_extraction_saves_everything_as_the_user(db):
+    conn, a, _ = db
+    session_id = _talk(conn, a, ended=NOW)
+    booked = _interview(conn, a, 19)
+    write = ExtractionWrite([STORY], [vector(1)], [(_sprout("x:t02"), booked)], "The user practiced the chatbot story.")
+    with as_user(conn, a):
+        assert write_extraction(conn, a, session_id, 2, write, NOW + timedelta(minutes=6)) is True
+        knows = load_knows(conn, a)
+    memory = conn.execute(
+        "select kind, text, entities, importance, source_session, source_turns from public.memories where user_id = %s", (a,)
+    ).fetchone()
+    assert memory == ("story", STORY.text, ["chatbot"], 5, session_id, ["x:t02"])
+    new = conn.execute(
+        "select id, next_date, next_time, source_session from public.pipeline where user_id = %s and superseded_by is null", (a,)
+    ).fetchall()
+    assert [(d, t, s) for _, d, t, s in new] == [(date(2026, 10, 23), time(11, 0), session_id)]
+    assert conn.execute("select superseded_by from public.pipeline where id = %s", (booked,)).fetchone()[0] == new[0][0]
+    assert _session_row(conn, session_id)[:2] == ("The user practiced the chatbot story.", NOW + timedelta(minutes=6))
+    (interview,) = knows.pipeline
+    assert interview.moved_from == ((date(2026, 11, 19), time(14, 0)),)
+    assert [m.text for m in knows.memories] == [STORY.text]
+
+
+def test_write_refuses_a_session_that_grew(db):
+    conn, a, _ = db
+    session_id = _talk(conn, a)
+    booked = _interview(conn, a, 19)
+    write = ExtractionWrite([STORY], [vector(1)], [(_sprout("x:t02"), booked)], "A summary.")
+    with as_user(conn, a):
+        assert write_extraction(conn, a, session_id, 1, write, NOW) is False  # it read one turn; two are saved now
+    assert _count(conn, "memories", a) == 0 and _count(conn, "pipeline", a) == 1
+    assert _session_row(conn, session_id)[:2] == (None, None)
+
+
+def test_write_refuses_an_extracted_session(db):
+    conn, a, _ = db
+    session_id = _talk(conn, a, extracted=NOW)
+    with as_user(conn, a):
+        assert write_extraction(conn, a, session_id, 2, ExtractionWrite([STORY], [vector(1)], [], "Again."), NOW) is False
+    assert _count(conn, "memories", a) == 0
+    assert _session_row(conn, session_id)[:2] == (None, NOW)
+
+
+def test_an_empty_write_marks_the_session_extracted(db):
+    conn, a, _ = db
+    session_id = _talk(conn, a, transcript=TALK[:1])
+    with as_user(conn, a):
+        assert write_extraction(conn, a, session_id, 1, ExtractionWrite([], [], [], None), NOW) is True
+    assert _session_row(conn, session_id)[:2] == (None, NOW)
+
+
+def test_two_items_replacing_one_row_chain_their_supersession(db):
+    conn, a, _ = db
+    session_id = _talk(conn, a)
+    booked = _interview(conn, a, 19)
+    moved, moved_again = _sprout("x:t02", day="2026-10-22"), _sprout("x:t02", day="2026-10-24")
+    with as_user(conn, a):
+        assert write_extraction(conn, a, session_id, 2, ExtractionWrite([], [], [(moved, booked), (moved_again, booked)], None), NOW)
+        (interview,) = load_knows(conn, a).pipeline
+    assert interview.fields.next_date == date(2026, 10, 24)
+    assert interview.moved_from == ((date(2026, 10, 22), time(11, 0)), (date(2026, 11, 19), time(14, 0)))
+
+
+def test_a_replaced_row_the_owner_deleted_just_adds_the_new_row(db):
+    conn, a, _ = db
+    session_id = _talk(conn, a)
+    booked = _interview(conn, a, 19)
+    with as_user(conn, a):
+        assert delete_interview(conn, a, booked)
+        assert write_extraction(conn, a, session_id, 2, ExtractionWrite([], [], [(_sprout("x:t02"), booked)], None), NOW)
+        (interview,) = load_knows(conn, a).pipeline
+    assert interview.fields.next_date == date(2026, 10, 23) and interview.moved_from == ()
+
+
+def test_a_date_or_time_that_isnt_real_is_stored_empty(db):
+    conn, a, _ = db
+    session_id = _talk(conn, a)
+    item = _sprout("x:t02", replaces=None, day="2026-02-30", at="25:00")
+    with as_user(conn, a):
+        assert write_extraction(conn, a, session_id, 2, ExtractionWrite([], [], [(item, None)], None), NOW)
+    assert conn.execute("select next_date, next_time from public.pipeline where user_id = %s", (a,)).fetchone() == (None, None)
+
+
+def test_rls_refuses_writing_another_users_session(db):
+    conn, a, b = db
+    session_id = _talk(conn, a)
+    booked = _interview(conn, a, 19)
+    write = ExtractionWrite([STORY], [vector(1)], [(_sprout("x:t02"), booked)], "Taken.")
+    with as_user(conn, b):
+        assert write_extraction(conn, b, session_id, 2, write, NOW) is False
+        assert write_extraction(conn, a, session_id, 2, write, NOW) is False  # a's id under b's sign-in
+    assert _count(conn, "memories", a) + _count(conn, "memories", b) == 0
+    assert _count(conn, "pipeline", b) == 0
+    assert conn.execute("select superseded_by from public.pipeline where id = %s", (booked,)).fetchone()[0] is None
+    assert _session_row(conn, session_id)[:2] == (None, None)
+
+
+def test_an_extracted_session_is_not_loaded_for_resume(db):
+    conn, a, _ = db
+    session_id = _talk(conn, a, extracted=NOW)
+    with as_user(conn, a):
+        assert load_transcript(conn, session_id) is None
+        assert load_saved_session(conn, session_id).extracted is True
+
+
+def test_reopen_clears_ended_at(db):
+    conn, a, _ = db
+    session_id = _talk(conn, a, ended=NOW)
+    with as_user(conn, a):
+        reopen_session(conn, session_id)
+    assert _session_row(conn, session_id)[2] is None
