@@ -46,7 +46,7 @@ _SO_FINISHED = frozenset({"think", "hope", "guess", "believe", "suppose"})
 _SUBJECTS = frozenset({"i", "we", "they", "he", "she"})
 _MOCK_SHORT = 4  # words: in a mock, fewer than this is a false start, if it stops on a word that needs more
 _TRAILS_OFF = re.compile(r"(?:,|-|–|—|\.\.\.|…)\s*$")
-_WORD = re.compile(r"[a-z']+")
+_WORD = re.compile(r"[a-z0-9']+")  # "My screen is at 3." ends on the number
 
 
 def sounds_unfinished(text: str, *, mock: bool = False) -> bool:

@@ -58,6 +58,9 @@ def test_summary_reports_how_long_ready_replies_waited_at_the_gate():
 
 def test_pause_summary():
     assert pause_summary([{"pauses_ms": [1000, 2000]}, {"pauses_ms": [3000]}, {}]) == {"count": 3, "p50": 2000, "p90": 3000}
+    # A continued turn's record repeats pauses the merged turn carries again: count them once.
+    chain = [{"outcome": "continued", "pauses_ms": [39]}, {"outcome": "complete", "pauses_ms": [39, 26]}]
+    assert pause_summary(chain)["count"] == 2
     assert pause_summary([{}]) == {"count": 0, "p50": None, "p90": None}
 
 

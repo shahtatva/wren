@@ -61,7 +61,8 @@ def summarize(records: list[dict]) -> list[dict]:
 
 def pause_summary(turns: list[dict]) -> dict:
     """How many thinking pauses the turns absorbed, with their p50 and p90 in ms."""
-    pauses = [p for t in turns for p in (t.get("pauses_ms") or [])]
+    # A continued turn's record carries the pauses its merged turn carries again: count each once.
+    pauses = [p for t in turns if t.get("outcome") != "continued" for p in (t.get("pauses_ms") or [])]
     return {"count": len(pauses), "p50": percentile(pauses, 50), "p90": percentile(pauses, 90)}
 
 

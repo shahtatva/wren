@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import threading
 import time
@@ -16,11 +17,14 @@ from app.conversation import Background
 from app.main import app
 from app.memory.live import MemoryProvider, NoMemory
 from app.memory.types import Profile
+from app.voice import clock
 from app.voice.events import SpeechStarted, Transcript
-from app.voice.protocol import USER_TEXT_MAX
+from app.voice.protocol import USER_TEXT_MAX, Hello
+from app.voice.session import VoiceSession
 from tests.voice_fakes import (
     FAST,
     ORIGIN,
+    USER,
     FakeAuth,
     FakeChat,
     FakeStt,
@@ -498,6 +502,88 @@ def test_closing_during_the_gate_saves_only_the_owners_words():
             session.__exit__(None, None, None)
         except Exception:
             pass
+
+
+class SlowPage:
+    """A page on a slow link: the user's turn takes a while to leave, as when the socket's buffer is full."""
+
+    def __init__(self):
+        self.sent = []
+
+    async def send_text(self, text):
+        message = json.loads(text)
+        if message["type"] == "user_turn":
+            await asyncio.sleep(0.3)
+        self.sent.append(message)
+
+    async def send_bytes(self, data):
+        self.sent.append({"type": "_audio"})
+
+    async def close(self, code=None):
+        pass
+
+
+def test_a_reply_that_ends_while_the_gate_is_opening_still_reaches_the_page():
+    # Checkpoint review 1, finding 1: the ticker opened the gate on a slow link, the reply (with no audio, as
+    # when text-to-speech is down) finished meanwhile, and everything after the user's turn was lost.
+    async def scenario():
+        chat = FakeChat([OPENING, ["Thursday works."]], delay_before={1: 0.35})
+        rt = make_runtime(chat, tts=FakeTts(error=RuntimeError("aura down")), tuning=replace(FAST, speak_checkin_s=0.3))
+        page = SlowPage()
+        session = VoiceSession(page, rt, USER, Hello(type="hello"))
+        await session._start()
+        for _ in range(100):  # the opening has no audio, so it finishes on its own
+            if session.reply is None:
+                break
+            await asyncio.sleep(0.01)
+        ticker = asyncio.create_task(session._ticker())
+        await session._start_reply("I have a screen on Thursday.", "voice", speech_end=clock.now())
+        await asyncio.sleep(1.5)
+        ticker.cancel()
+        return [m["type"] for m in page.sent if m.get("turn") == session._turn]
+
+    seen = asyncio.run(scenario())
+    assert seen[:2] == ["user_turn", "segment"] and "reply_end" in seen, seen
+
+
+def test_people_talking_nearby_dont_hold_a_finished_turn():
+    # Checkpoint review 1, finding 2: the silence detector hears the room's talkers too, and only the owner's
+    # own voice going on should hold a commit.
+    chat = FakeChat([OPENING, ["Thursday works."]], delay_before={0: 1.0})
+    session, ws, wire, stt = room_session(chat)
+    stop = threading.Event()
+
+    def room():
+        while not stop.is_set():
+            ws.send_bytes(ROOM)
+            time.sleep(0.02)
+
+    talker = threading.Thread(target=room, daemon=True)
+    try:
+        talker.start()
+        time.sleep(0.3)  # the silence detector hears the room now
+        t0 = time.monotonic()
+        stt.emit(final("I have a screen on Thursday.", 0.1, 0.9))  # Deepgram's speech_final
+        wire.until("user_turn", turn=2, timeout=3)
+        assert time.monotonic() - t0 < 0.3
+    finally:
+        stop.set()
+        talker.join()
+        session.__exit__(None, None, None)
+
+
+def test_a_typed_message_while_thinking_records_no_pause():
+    chat = FakeChat([OPENING, ["never said"], ["Got it."]], hang_before={1})
+    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    try:
+        send_silence(ws, stt, 1.0)
+        stt.emit(final("Sprout moved my screen", 0.1, 0.9))
+        wire.until("user_turn", turn=2)
+        ws.send_json({"type": "user_text", "text": "to Monday."})
+        metrics, _ = wire.until("metrics", turn=3)
+        assert metrics["pauses_ms"] == []  # typing isn't a thinking pause
+    finally:
+        session.__exit__(None, None, None)
 
 
 def test_a_merged_turn_records_the_pause_it_absorbed():

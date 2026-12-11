@@ -174,6 +174,9 @@ def test_sounds_unfinished(text):
         "Yes.",
         "That's what I'd bring to the team.",
         "I think so.",
+        "My screen is at 3.",
+        "The interview is at 2:30.",
+        "I applied to 5.",
         "",
     ],
 )

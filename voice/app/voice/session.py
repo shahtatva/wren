@@ -378,6 +378,11 @@ class VoiceSession:
         mode = self._turn_mode
         return self.rt.tuning.think_hold_s(mode, sounds_unfinished(text, mock=mode == "mock"))
 
+    def _owner_speaking(self, now: float) -> bool:
+        """The silence detector hears speech, and it's the owner's own voice, not people talking nearby: a
+        turn doesn't end on a final that arrives while they're talking again."""
+        return self.vad.speaking and self.you.clear_within(now, self.rt.tuning.vad_silence_ms / 1000)
+
     def _heard_you(self, now: float) -> bool:
         """The owner's own voice was heard recently enough to be behind words arriving now."""
         return self.you.heard_within(now, self.rt.tuning.heard_you_s)
@@ -423,7 +428,7 @@ class VoiceSession:
             self._last_speech = now
             return
         if isinstance(event, UtteranceEnd):
-            if commit := self.endpoint.on_utterance_end(event, now, speaking=self.vad.speaking):
+            if commit := self.endpoint.on_utterance_end(event, now, speaking=self._owner_speaking(now)):
                 await self._commit(commit)
             return
         assert isinstance(event, Transcript)
@@ -451,7 +456,7 @@ class VoiceSession:
                 await self._continue(reply)
         # Only these two commit points wait for the silence detector's quiet. Resumed voice while a reply is
         # being prepared still merges through _continue (in _on_audio and above), whatever it hears.
-        commit = self.endpoint.on_transcript(event, now, speaking=self.vad.speaking)
+        commit = self.endpoint.on_transcript(event, now, speaking=self._owner_speaking(now))
         if commit is not None:
             await self._commit(commit)
         elif text:
@@ -587,9 +592,12 @@ class VoiceSession:
         reply.releasing = True
         now = clock.now()
         reply.timing.gate_wait_ms = round((now - reply.ready_at) * 1000) if reply.ready_at is not None else 0
-        while reply.outbox and not reply.finished:
-            await self._deliver(reply, reply.outbox.pop(0))
-        reply.released, reply.releasing = True, False
+        try:
+            while reply.outbox and not reply.finished:
+                await self._deliver(reply, reply.outbox.pop(0))
+        finally:  # even when cancelled midway: the page may have seen some of it
+            reply.released, reply.releasing = True, False
+        await self._maybe_finish(reply)  # it may have ended while it went out
 
     async def _await_gate(self, reply: Reply) -> None:
         """Wait for the gate if it hasn't opened, then open it."""
@@ -600,7 +608,8 @@ class VoiceSession:
         await self._release(reply)
 
     async def _maybe_finish(self, reply: Reply) -> None:
-        if reply.llm_done and all(s.played for s in reply.segments):
+        # Not while its gate is opening: the release sends the rest, then finishes it.
+        if reply.llm_done and not reply.releasing and all(s.played for s in reply.segments):
             await self._finish(reply, "complete")
 
     async def _interrupt(self, reply: Reply) -> None:
@@ -610,8 +619,9 @@ class VoiceSession:
             reply.task.cancel()
         await self._finish(reply, "interrupted", first={"type": "interrupt", "turn": reply.no})
 
-    async def _continue(self, reply: Reply) -> None:
-        """The user kept talking before Wren said anything: drop the reply, keep their words."""
+    async def _continue(self, reply: Reply, *, voice: bool = True) -> None:
+        """The user kept talking before Wren said anything: drop the reply, keep their words. `voice`: they
+        went on aloud, after a thinking pause the turn record keeps (typing isn't one)."""
         if reply.finished:
             return
         if reply.task is not None and not reply.task.done():
@@ -620,7 +630,7 @@ class VoiceSession:
         if self._prefix_speech_end is None:
             self._prefix_speech_end = reply.timing.speech_end
         self._prefix_pauses.extend(reply.timing.pauses_ms)
-        if reply.timing.speech_end is not None:
+        if voice and reply.timing.speech_end is not None:
             self._prefix_pauses.append(round((clock.now() - reply.timing.speech_end) * 1000))
         await self._finish(reply, "continued")
 
@@ -743,7 +753,7 @@ class VoiceSession:
         reply = self.reply
         if reply is not None and not reply.finished:
             if self.state == "thinking":
-                await self._continue(reply)
+                await self._continue(reply, voice=False)
             else:
                 await self._interrupt(reply)
         self.endpoint.clear()
@@ -803,8 +813,9 @@ class VoiceSession:
                 await self._start_reply(text, "voice", speech_end=speech_end, pauses=pauses)
         reply = self.reply
         # The gate opens on time even while the reply is still being prepared: the page shows the turn.
-        if reply is not None and reply.speak_at is not None and now >= reply.speak_at:
-            await self._release(reply)  # a no-op once it's open or the reply has ended
+        if reply is not None and reply.speak_at is not None and now >= reply.speak_at and not reply.shown:
+            # In its own task: on a slow link the release can take a while, and the timers mustn't wait on it.
+            self._spawn(self._release(reply))
         # Resume a pause only once the user has gone quiet: Deepgram's words lag the audio,
         # so someone still talking is still interrupting even before their words arrive. Only the
         # owner's own voice holds a pause, not the room's talkers, and never past the cap without words.
