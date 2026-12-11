@@ -661,6 +661,19 @@ def test_closing_with_a_pending_prefix_saves_it():
             pass
 
 
+def test_stop_listening_gets_no_think_hold_and_no_gate():
+    waits = {f"{clock_}_{mode}{kind}_s": 5.0 for clock_ in ("think", "speak") for mode in ("checkin", "mock")
+             for kind in ("", "_unfinished")}
+    chat = FakeChat([OPENING, ["Okay."]])
+    session, ws, wire, ready, stt, rt = speaking_session(chat, tuning=replace(FAST, **waits))
+    try:
+        send_silence(ws, stt, 1.0)
+        stt.emit(Transcript("Stop listening.", True, False, 0.1, 0.9, from_finalize=True))
+        wire.until("user_turn", turn=2, timeout=0.5)
+    finally:
+        session.__exit__(None, None, None)
+
+
 def test_a_merged_turn_records_the_pause_it_absorbed():
     chat = FakeChat([OPENING, ["never said"], ["Monday it is."]], hang_before={1})
     session, ws, wire, ready, stt, rt = speaking_session(chat)

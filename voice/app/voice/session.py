@@ -53,6 +53,7 @@ from app.runtime import Runtime
 from app.turn import run_turn
 from app.voice import clock
 from app.voice.bargein import is_echo, is_interruption, real_words
+from app.voice.controls import wants_mute
 from app.voice.endpoint import Commit, EndOfTurn, sounds_unfinished
 from app.voice.events import SpeechStarted, SttEvent, Transcript, UtteranceEnd
 from app.voice.metrics import TurnTiming, log_turn
@@ -376,11 +377,11 @@ class VoiceSession:
         return self.convo.turn_mode if self.convo is not None else self.hello.mode
 
     def _think_hold(self, text: str) -> float:
-        """The think hold for these words, with any part of the turn already said: none for a crisis,
-        longer when the words sound unfinished, and longer in a mock. It reads the mode on every call,
+        """The think hold for these words, with any part of the turn already said: none for a crisis or a
+        request to stop listening, longer when the words sound unfinished, and longer in a mock. It reads the mode on every call,
         so it follows the interviewer on and off the floor, and a reconnect that lands mid-mock."""
         text = f"{self._prefix} {text}".strip()
-        if step_out_reason(text) == "crisis":
+        if self._skips_gate(text):
             return 0.0
         mode = self._turn_mode
         return self.rt.tuning.think_hold_s(mode, sounds_unfinished(text, mock=mode == "mock"))
@@ -576,8 +577,9 @@ class VoiceSession:
     # --- the speaking gate ---
 
     def _skips_gate(self, text: str) -> bool:
-        """A crisis never waits, not for the think hold and not for the gate."""
-        return step_out_reason(text) == "crisis"
+        """A crisis never waits, not for the think hold and not for the gate, and nor does asking Wren to stop
+        listening: the mic goes off at once."""
+        return step_out_reason(text) == "crisis" or wants_mute(text)
 
     async def _deliver(self, reply: Reply, message: dict | bytes) -> None:
         """Send one of the reply's messages to the page. The first audio frame to actually leave is the
