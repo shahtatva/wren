@@ -70,6 +70,9 @@ STT_RETRY_S = (1, 2, 5, 10, 30)
 # After speech resumed mid-reply and stopped again with no new words (a cough, a breath),
 # how long to wait for Deepgram's finals before answering the first part on its own.
 PREFIX_GRACE_S = 0.5
+# How long a continued turn waits for words after the owner's voice came back before it's answered on its
+# own: it covers Nova-3's lag of about a second, and nothing else re-arms it if the sound was a cough.
+PREFIX_RESUME_S = 1.5
 REPLY_FAILED = "I lost my train of thought. Could you say that again?"
 SESSION_OVER = "That's our time for this session. Start a new one whenever you're ready."
 # A typed message over the cap. The page keeps what was typed (web/lib/voice/client.ts NOTICES.tooLong says the same).
@@ -273,6 +276,10 @@ class VoiceSession:
             # The page already showed the switch's words, and POST /turn or a reconnect may be using that
             # floor without having saved a turn yet, so a closing socket undoes no switch.
             await self._finish(reply, "interrupted", undo=False)
+        if self._prefix and self.convo is not None:  # the owner's words, shown on the page, never answered
+            mock = self.convo.mock
+            theirs = mock.id if mock is not None and mock.on else None  # the interviewer's floor, as in _save_turn
+            self._persist([self.convo.add("user", self._take_prefix()[0], mock=theirs).record()])
         for task in list(self._tasks):
             task.cancel()
         stt, self.stt = self.stt, None
@@ -454,6 +461,11 @@ class VoiceSession:
                     logger.info("ignored words while Wren prepared a reply: not the owner's voice")
                     return  # the room's talkers, not the owner going on
                 await self._continue(reply)
+            elif reply is not None and self.state == "thinking" and not self._heard_you(now):
+                # A "yeah" or "okay" with no voice of the owner's behind it is the room's. It mustn't become a
+                # turn and cancel the reply, or replace the opening.
+                logger.info("ignored a backchannel while Wren prepared a reply: not the owner's voice")
+                return
         # Only these two commit points wait for the silence detector's quiet. Resumed voice while a reply is
         # being prepared still merges through _continue (in _on_audio and above), whatever it hears.
         commit = self.endpoint.on_transcript(event, now, speaking=self._owner_speaking(now))
@@ -470,6 +482,10 @@ class VoiceSession:
         return taken
 
     async def _commit(self, commit: Commit) -> None:
+        reply = self.reply
+        if reply is not None and not reply.finished and self.state == "thinking":
+            # Wren hasn't said a word of it: the owner went on, so their words join the turn (never _interrupt).
+            await self._continue(reply)
         prefix, _, pauses = self._take_prefix()
         text = f"{prefix} {commit.text}".strip()
         await self._start_reply(text, "voice", speech_end=self.timeline.arrival_of(commit.speech_end), pauses=pauses)
@@ -632,6 +648,7 @@ class VoiceSession:
         self._prefix_pauses.extend(reply.timing.pauses_ms)
         if voice and reply.timing.speech_end is not None:
             self._prefix_pauses.append(round((clock.now() - reply.timing.speech_end) * 1000))
+        self._prefix_deadline = clock.now() + PREFIX_RESUME_S  # if no words follow, answer what they said
         await self._finish(reply, "continued")
 
     async def _finish(self, reply: Reply, outcome: str, *, first: dict | None = None, undo: bool = True) -> None:
@@ -808,7 +825,9 @@ class VoiceSession:
             await self._commit(commit)
         if self._prefix_deadline is not None and now >= self._prefix_deadline:
             self._prefix_deadline = None
-            if self._prefix and not self.endpoint.has_words():  # it wasn't more words after all
+            if self._prefix and self._owner_speaking(now):  # still talking, and the words are on their way
+                self._prefix_deadline = now + PREFIX_GRACE_S
+            elif self._prefix and not self.endpoint.has_words():  # it wasn't more words after all
                 text, speech_end, pauses = self._take_prefix()
                 await self._start_reply(text, "voice", speech_end=speech_end, pauses=pauses)
         reply = self.reply

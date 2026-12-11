@@ -586,6 +586,81 @@ def test_a_typed_message_while_thinking_records_no_pause():
         session.__exit__(None, None, None)
 
 
+def test_a_room_backchannel_while_thinking_does_not_cancel_the_reply():
+    # D05 (code review 2026-12-09): a "Yeah." from the room while Wren prepares a reply was a new turn.
+    chat = FakeChat([OPENING, ["Thursday works."], ["never asked"]])
+    session, ws, wire, ready, stt, rt = speaking_session(chat, tuning=GATED)
+    try:
+        send_silence(ws, stt, 1.0)  # no voice of the owner's in the last heard_you_s
+        stt.emit(final("I have a screen on Thursday.", 0.1, 0.9))
+        stt.emit(final("Yeah.", 1.0, 1.2))
+        end, seen = wire.until("reply_end", turn=2, timeout=3)
+        assert end["outcome"] == "complete"
+        assert [m["text"] for m in seen if m["type"] == "user_turn"] == ["I have a screen on Thursday."]
+        assert not [m for m in wire.quiet(0.3) if m["type"] == "user_turn"] and len(chat.calls) == 2
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_a_commit_while_thinking_merges_instead_of_interrupting():
+    chat = FakeChat([OPENING, ["never said"], ["Got it."]], hang_before={1})
+    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    try:
+        send_audio(ws, stt, LOUD, 0.3)  # the owner, at the phone
+        send_silence(ws, stt, 0.4)
+        stt.emit(final("Sprout moved my screen", 0.1, 0.7))
+        wire.until("user_turn", turn=2)
+        stt.emit(final("Okay.", 0.8, 1.0))  # no real words, but their voice was just heard: it's theirs
+        merged, seen = wire.until("user_turn", turn=3)
+        assert merged["text"] == "Sprout moved my screen Okay."
+        assert not [m for m in seen if m["type"] == "interrupt"]
+        assert [m["outcome"] for m in seen if m["type"] == "reply_end" and m["turn"] == 2] == ["continued"]
+    finally:
+        session.__exit__(None, None, None)
+
+
+def cough_after_a_commit(ws, wire, stt):
+    """A turn commits, then a short sound counts as the owner going on, and Nova-3 sends an interim for it and
+    an empty final (D09, code review 2026-12-09)."""
+    send_silence(ws, stt, 1.0)
+    stt.emit(final("Sprout moved my screen", 0.1, 0.9))
+    wire.until("user_turn", turn=2)
+    for _ in range(15):
+        ws.send_bytes(LOUD)
+    wire.until("reply_end", turn=2, outcome="continued")
+    stt.emit(interim("hmm", 1.0, 1.2))
+    stt.emit(final("", 1.0, 1.3))
+    wire.quiet(0.1)
+
+
+def test_a_cough_after_a_commit_still_gets_an_answer():
+    chat = FakeChat([OPENING, ["never said"], ["Got it."]], hang_before={1})
+    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    try:
+        cough_after_a_commit(ws, wire, stt)
+        send_silence(ws, stt, 2.0)
+        again, _ = wire.until("user_turn", turn=3, timeout=3)
+        assert again["text"] == "Sprout moved my screen"
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_closing_with_a_pending_prefix_saves_it():
+    memory = RecordingMemory()
+    chat = FakeChat([OPENING, ["never said"], ["Got it."]], hang_before={1})
+    session, ws, wire, ready, stt, rt = speaking_session(chat, memory=memory)
+    try:
+        cough_after_a_commit(ws, wire, stt)
+        ws.close()  # before the turn is answered on its own
+        _wait_for(lambda: memory.closed and len(memory.appended) > 1, seconds=3)
+        assert ("user", "Sprout moved my screen") in [(t["speaker"], t["text"]) for t in memory.appended]
+    finally:
+        try:
+            session.__exit__(None, None, None)
+        except Exception:
+            pass
+
+
 def test_a_merged_turn_records_the_pause_it_absorbed():
     chat = FakeChat([OPENING, ["never said"], ["Monday it is."]], hang_before={1})
     session, ws, wire, ready, stt, rt = speaking_session(chat)

@@ -118,10 +118,10 @@ class EndOfTurn:
             if text:
                 self._interim = text
             return None
+        self._interim = ""  # any final settles the interim, an empty one too: it was noise, not words
         if text:
             self._finals.append(text)
             self._last_word_end = t.end
-            self._interim = ""
         if (t.speech_final or t.from_finalize) and self._finals:
             if speaking:  # a final for a pause they've already ended: wait for the next one, or for quiet
                 self._deadline = now + self.utterance_end_wait_s

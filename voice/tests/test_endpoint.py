@@ -204,3 +204,10 @@ def test_a_finished_final_commits_at_once_under_the_same_policy():
     assert policy.on_transcript(flushed("I have a screen on Thursday.", 0.9), now=1.0) == Commit(
         "I have a screen on Thursday.", 0.9
     )
+
+
+def test_an_empty_final_clears_a_stale_interim():
+    policy = EndOfTurn(lambda text: 0.0)
+    assert policy.on_transcript(interim("hmm", 1.0), now=1.1) is None
+    assert policy.on_transcript(Transcript("", True, True, 1.0, 1.2), now=1.3) is None
+    assert not policy.has_words()
