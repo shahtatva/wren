@@ -20,7 +20,8 @@ from pathlib import Path
 
 from app.runtime import LOG_DIR
 
-STAGES = ("endpoint_ms", "retrieval_ms", "llm_ttft_ms", "tts_ttfb_ms")
+# gate_wait_ms: how long a ready reply waited at the speaking gate (0 when the pipeline was slower than it)
+STAGES = ("endpoint_ms", "retrieval_ms", "llm_ttft_ms", "tts_ttfb_ms", "gate_wait_ms")
 
 
 def percentile(values: list[float], p: float) -> float | None:
@@ -108,11 +109,18 @@ def main(argv: list[str] | None = None) -> int:
     if not rows:
         print(f"No voice turns in {source} yet.")
         return 0
-    print(f"{'group':<16}{'turns':>6}{'ttfa p50':>10}{'ttfa p95':>10}{'endpoint':>10}{'retrieval':>11}{'llm ttft':>10}{'tts ttfb':>10}")
+    print(
+        f"{'group':<16}{'turns':>6}{'ttfa p50':>10}{'ttfa p95':>10}{'endpoint':>10}{'retrieval':>11}{'llm ttft':>10}"
+        f"{'tts ttfb':>10}{'gate wait':>11}"
+    )
     for r in rows:
         cells = [r["ttfa_p50"], r["ttfa_p95"], r["endpoint_p50"], r["retrieval_p50"], r["llm_ttft_p50"], r["tts_ttfb_p50"]]
-        print(f"{r['group']:<16}{r['turns']:>6}" + "".join(f"{'-' if c is None else c:>10}" for c in cells))
-    print("Targets (docs/spec.md): ttfa p50 <= 1000 ms, p95 <= 1500 ms. Stage columns are medians.")
+        last = "-" if r["gate_wait_p50"] is None else r["gate_wait_p50"]
+        print(f"{r['group']:<16}{r['turns']:>6}" + "".join(f"{'-' if c is None else c:>10}" for c in cells) + f"{last:>11}")
+    print(
+        "Targets (docs/spec.md): check-ins ttfa p50 <= 1000 ms, p95 <= 1500 ms; mocks p50 <= 2000 ms, p95 <= 3000 ms. "
+        "Stage columns are medians."
+    )
     return 0
 
 

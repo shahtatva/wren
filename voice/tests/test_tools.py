@@ -44,6 +44,18 @@ def test_summary_groups_voice_turns_by_mode_and_skips_turns_without_audio():
     assert rows["mock voice"]["endpoint_p50"] == 1050
 
 
+def test_summary_reports_how_long_ready_replies_waited_at_the_gate():
+    records = [
+        {"mode": "mock", "input": "voice", "ttfa_ms": 2050, "gate_wait_ms": 900},
+        {"mode": "mock", "input": "voice", "ttfa_ms": 2100, "gate_wait_ms": 0},
+        {"mode": "mock", "input": "voice", "ttfa_ms": 2600, "gate_wait_ms": 1200},
+        {"mode": "checkin", "input": "voice", "ttfa_ms": 1300},
+    ]
+    rows = {row["group"]: row for row in summarize(records)}
+    assert rows["mock voice"]["gate_wait_p50"] == 900
+    assert rows["checkin voice"]["gate_wait_p50"] is None
+
+
 def test_pause_summary():
     assert pause_summary([{"pauses_ms": [1000, 2000]}, {"pauses_ms": [3000]}, {}]) == {"count": 3, "p50": 2000, "p90": 3000}
     assert pause_summary([{}]) == {"count": 0, "p50": None, "p90": None}

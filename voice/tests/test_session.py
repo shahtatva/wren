@@ -376,6 +376,130 @@ def test_a_crisis_line_gets_no_think_hold():
         session.__exit__(None, None, None)
 
 
+GATED = replace(FAST, speak_checkin_s=0.8, speak_checkin_unfinished_s=2.0)
+
+
+def test_a_ready_reply_waits_for_the_gate():
+    chat = FakeChat([OPENING, ["Thursday works."]])
+    session, ws, wire, ready, stt, rt = speaking_session(chat, tuning=GATED)
+    try:
+        send_silence(ws, stt, 1.0)
+        stt.emit(final("I have a screen on Thursday.", 0.1, 0.9))
+        early = wire.quiet(0.5)  # the reply is ready by now, and waits
+        assert not [m for m in early if m["type"] in ("user_turn", "segment")] and not wire.audio[-1][0] == 2
+        user, _ = wire.until("user_turn", turn=2, timeout=2)
+        assert user["text"] == "I have a screen on Thursday."
+        wire.until("segment", turn=2)
+        metrics, _ = wire.until("metrics", turn=2)
+        assert metrics["speak_after_ms"] == 800 and metrics["unfinished"] is False and metrics["gate_wait_ms"] > 0
+        assert metrics["ttfa_ms"] >= 750
+        assert any(turn == 2 for turn, _, _ in wire.audio)
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_owner_voice_during_the_gate_merges_without_the_page_seeing_it():
+    chat = FakeChat([OPENING, ["never heard"], ["Acme, got it."]])
+    session, ws, wire, ready, stt, rt = speaking_session(chat, tuning=GATED)
+    try:
+        send_silence(ws, stt, 1.0)
+        stt.emit(final("I have a screen with", 0.1, 0.9))  # sounds unfinished: the gate is 2 s
+        seen = wire.quiet(0.5)
+        for _ in range(15):  # they go on after a thinking pause
+            ws.send_bytes(LOUD)
+        send_silence(ws, stt, 0.4)
+        stt.emit(final("Acme on Thursday.", 1.0, 1.3))
+        user, more = wire.until("user_turn", turn=3, timeout=4)
+        seen += more
+        assert user["text"] == "I have a screen with Acme on Thursday."
+        assert not [m for m in seen if m.get("turn") == 2 and m["type"] in ("user_turn", "segment", "reply_end", "interrupt")]
+        assert [m["outcome"] for m in seen if m["type"] == "metrics" and m["turn"] == 2] == ["continued"]  # the debug panel's
+        assert not [a for a in wire.audio if a[0] == 2]
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_a_slow_reply_goes_out_as_soon_as_it_is_ready():
+    chat = FakeChat([OPENING, ["Thursday works."]], delay_before={1: 1.5})
+    session, ws, wire, ready, stt, rt = speaking_session(chat, tuning=GATED)
+    try:
+        send_silence(ws, stt, 1.0)
+        stt.emit(final("I have a screen on Thursday.", 0.1, 0.9))
+        t0 = time.monotonic()
+        wire.until("user_turn", turn=2, timeout=2)  # the gate opened, and the page shows the turn
+        assert 0.6 <= time.monotonic() - t0 <= 1.3
+        metrics, _ = wire.until("metrics", turn=2, timeout=3)  # sent with the first audio
+        assert time.monotonic() - t0 <= 1.5 + 0.3  # no wait added once it's ready
+        assert metrics["gate_wait_ms"] == 0
+    finally:
+        session.__exit__(None, None, None)
+
+
+SLOW_GATES = {f"speak_{mode}{kind}_s": 3.0 for mode in ("checkin", "mock") for kind in ("", "_unfinished")}
+
+
+def test_typed_turns_and_the_opening_skip_the_gate():
+    stt = FakeStt()
+    chat = FakeChat([OPENING, ["Sure."]])
+    with voice_session(make_runtime(chat, stt=stt, tuning=replace(FAST, **SLOW_GATES))) as (ws, wire, _):
+        t0 = time.monotonic()
+        play(ws, wire, turn=1)
+        assert time.monotonic() - t0 < 1.0 and any(turn == 1 for turn, _, _ in wire.audio)
+        ws.send_json({"type": "user_text", "text": "Can we practice?"})
+        t0 = time.monotonic()
+        wire.until("user_turn", turn=2, timeout=0.2)
+        metrics, _ = wire.until("metrics", turn=2)
+        assert time.monotonic() - t0 < 1.0 and metrics["speak_after_ms"] is None and metrics["gate_wait_ms"] is None
+
+
+def test_a_crisis_line_skips_the_gate():
+    gates = {**SLOW_GATES, "speak_checkin_s": 5.0, "speak_checkin_unfinished_s": 5.0}
+    chat = FakeChat([OPENING, ["I'm here with you."]])
+    session, ws, wire, ready, stt, rt = speaking_session(chat, tuning=replace(FAST, **gates))
+    try:
+        send_silence(ws, stt, 1.0)
+        stt.emit(final("I want to die", 0.1, 0.9))
+        wire.until("user_turn", turn=2, timeout=0.3)
+        wire.until("segment", turn=2, timeout=1)
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_room_talk_during_the_gate_cancels_nothing():
+    chat = FakeChat([OPENING, ["Sure, Thursday."]], delay_before={0: 1.0})
+    session, ws, wire, stt = room_session(chat, speak_checkin_s=0.8, speak_checkin_unfinished_s=2.0)
+    try:
+        send_silence(ws, stt, 0.4)
+        stt.emit(final("Sprout moved my screen to Thursday.", 0.1, 0.3))
+        send_audio(ws, stt, ROOM, 0.6, pace=True)  # people nearby talk while the reply waits at the gate
+        end, seen = wire.until("reply_end", turn=2, timeout=4)
+        assert end["outcome"] == "complete"
+        assert not [m for m in seen if m.get("outcome") == "continued"]
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_closing_during_the_gate_saves_only_the_owners_words():
+    memory = RecordingMemory()
+    chat = FakeChat([OPENING, ["Thursday works."]])
+    session, ws, wire, ready, stt, rt = speaking_session(chat, memory=memory, tuning=replace(FAST, **SLOW_GATES))
+    try:
+        send_silence(ws, stt, 1.0)
+        stt.emit(final("I have a screen on Thursday.", 0.1, 0.9))
+        wire.quiet(0.3)  # the reply is ready and waiting
+        ws.close()
+        _wait_for(lambda: memory.closed and len(memory.appended) > 1, seconds=3)  # the save can land after the close
+        time.sleep(0.2)  # and nothing more comes
+        assert memory.closed == [ready["session_id"]]
+        after_opening = [(t["speaker"], t["text"]) for t in memory.appended[1:]]
+        assert after_opening == [("user", "I have a screen on Thursday.")]
+    finally:
+        try:
+            session.__exit__(None, None, None)
+        except Exception:
+            pass
+
+
 def test_a_merged_turn_records_the_pause_it_absorbed():
     chat = FakeChat([OPENING, ["never said"], ["Monday it is."]], hang_before={1})
     session, ws, wire, ready, stt, rt = speaking_session(chat)

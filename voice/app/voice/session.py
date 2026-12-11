@@ -12,6 +12,14 @@ Wren's own words and backchannels resume playback instead. Speech while thinking
 cancels the reply and merges into the user's turn. Wren's turns keep only the words the
 user heard, so the next context shows where Wren was cut off.
 
+Wren thinks early and speaks late (docs/superpowers/specs/2026-12-10-listening-controls-design.md).
+A spoken turn commits after a short think hold, but its reply reaches the page only once the
+owner has been quiet for the speaking gate, counted from their last word: longer when their
+words sound unfinished, and longer in a mock. Until then the reply waits in its outbox, the
+session stays "thinking", and the owner going on cancels it with nothing shown. A reply
+that's slower than the gate goes out as soon as it's ready. Typed turns, the opening and a
+crisis never wait.
+
 In a mock interview, run_turn says who speaks each segment. A segment spoken in role
 reaches the page with "role": "interviewer", and a "mock" message goes out before each
 line that hands over the floor. A reply that changes speaker saves as one turn per
@@ -98,6 +106,16 @@ class Reply:
     finished: bool = False
     pause: tuple[int, float] | None = None  # (segment, played ms) where the browser paused
     paused_s: float = 0.0  # total time the browser held this reply paused
+    speak_at: float | None = None  # when the speaking gate opens, on the server clock; None: no gate
+    released: bool = False  # the gate opened: what the reply sends goes straight to the page
+    releasing: bool = False  # the outbox is going out now
+    outbox: list[dict | bytes] = field(default_factory=list)  # what the reply sent before the gate opened
+    ready_at: float | None = None  # when the first of the reply itself (not the user's turn) was ready
+
+    @property
+    def shown(self) -> bool:
+        """The page has seen this turn: its gate opened."""
+        return self.released or self.releasing
 
     def full_text(self) -> str:
         return " ".join(s.text for s in self.segments)
@@ -461,14 +479,29 @@ class VoiceSession:
         self._turn = self._turn % 65535 + 1
         # Provisional: _generate reads the mode and the mock again under the conversation lock, since a
         # POST /turn on this session can move the floor first. Only a reply that never gets the lock keeps them.
+        now = clock.now()
         timing = TurnTiming(
-            turn=self._turn, mode=self.convo.turn_mode, input=kind, speech_end=speech_end, committed=clock.now(),
+            turn=self._turn, mode=self.convo.turn_mode, input=kind, speech_end=speech_end, committed=now,
             pauses_ms=list(pauses or []),
         )
         reply = Reply(self._turn, user_text, timing, mock_before=self.convo.mock)
+        if kind == "voice" and user_text is not None and not self._skips_gate(user_text):
+            mode = self.convo.turn_mode
+            timing.unfinished = sounds_unfinished(user_text, mock=mode == "mock")
+            after = self.rt.tuning.speak_after_s(mode, timing.unfinished)
+            timing.speak_after_ms = round(after * 1000)
+            reply.speak_at = (speech_end if speech_end is not None else now) + after
+        if reply.speak_at is None or now >= reply.speak_at:
+            reply.released = True
+            if reply.speak_at is not None:
+                timing.gate_wait_ms = 0
         self.reply, self.state = reply, "thinking"
         if user_text is not None:
-            await self._send({"type": "user_turn", "turn": reply.no, "text": user_text})
+            user_turn = {"type": "user_turn", "turn": reply.no, "text": user_text}
+            if reply.released:
+                await self._send(user_turn)
+            else:
+                reply.outbox.append(user_turn)
         if self._speaks:
             self._spawn(self.rt.tts.warm())  # keeps the Deepgram connection hot while retrieval and the LLM run
         reply.task = asyncio.create_task(self._generate(reply))
@@ -483,16 +516,18 @@ class VoiceSession:
                 ):
                     if spoken.switch:  # run_turn handed over the floor in this same step: this is its mock
                         reply.switched_to, reply.turns_at_switch = self.convo.mock, len(self.convo.turns)
-                        await self._send(mock_message(reply.switched_to))
+                        await self._reply_send(reply, mock_message(reply.switched_to))
                     seg = Segment(len(reply.segments), spoken, mock=spoken.mock, switch=spoken.switch)
                     reply.segments.append(seg)
                     message = {"type": "segment", "turn": reply.no, "seg": seg.index, "text": spoken}
                     if seg.mock is not None:
                         message["role"] = "interviewer"
-                    await self._send(message)
+                    await self._reply_send(reply, message)
                     await self._speak(reply, seg)
+                    await self._await_gate(reply)  # a whole first segment, audio and all, goes out at once
+            await self._await_gate(reply)
             reply.llm_done = reply.end_sent = True
-            await self._send({"type": "reply_end", "turn": reply.no, "outcome": "complete"})
+            await self._reply_send(reply, {"type": "reply_end", "turn": reply.no, "outcome": "complete"})
             await self._maybe_finish(reply)
         except asyncio.CancelledError:
             raise
@@ -506,20 +541,63 @@ class VoiceSession:
                 async for pcm in self.rt.tts.stream(seg.text, in_role=seg.mock is not None):
                     if reply.timing.tts_first_byte is None:
                         reply.timing.tts_first_byte = clock.now()
-                    await self._send(pack_audio(reply.no, seg.index, pcm))
                     seg.samples += len(pcm) // 2
-                    if reply.timing.first_audio_sent is None:
-                        reply.timing.first_audio_sent = clock.now()
-                        if self.state == "thinking":
-                            self.state = "speaking"
-                        await self._send({"type": "metrics", **reply.timing.record()})
+                    await self._reply_send(reply, pack_audio(reply.no, seg.index, pcm))
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # the text still reaches the browser; Wren just doesn't say it
                 logger.warning("text-to-speech failed for a segment: %s: %s", type(e).__name__, e)
         if seg.samples == 0:
             seg.played = True
-        await self._send({"type": "segment_end", "turn": reply.no, "seg": seg.index, "samples": seg.samples})
+        end = {"type": "segment_end", "turn": reply.no, "seg": seg.index, "samples": seg.samples}
+        await self._reply_send(reply, end)
+
+    # --- the speaking gate ---
+
+    def _skips_gate(self, text: str) -> bool:
+        """A crisis never waits, not for the think hold and not for the gate."""
+        return step_out_reason(text) == "crisis"
+
+    async def _deliver(self, reply: Reply, message: dict | bytes) -> None:
+        """Send one of the reply's messages to the page. The first audio frame to actually leave is the
+        reply's first audio: the turn is speaking from then on, and its metrics go out."""
+        await self._send(message)
+        if isinstance(message, bytes) and reply.timing.first_audio_sent is None:
+            reply.timing.first_audio_sent = clock.now()
+            if self.state == "thinking" and self.reply is reply:
+                self.state = "speaking"
+            await self._send({"type": "metrics", **reply.timing.record()})
+
+    async def _reply_send(self, reply: Reply, message: dict | bytes) -> None:
+        """Everything a reply sends goes through here: to the page once its gate has opened, into the
+        outbox before. A reply that's ready only after the gate has passed opens it at once."""
+        if reply.released:
+            await self._deliver(reply, message)
+            return
+        if reply.ready_at is None:
+            reply.ready_at = clock.now()
+        reply.outbox.append(message)  # while it's being released, the release sends it in turn
+        if not reply.releasing and clock.now() >= reply.speak_at:
+            await self._release(reply)
+
+    async def _release(self, reply: Reply) -> None:
+        """Open the gate: send the user's turn and whatever the reply has ready, in order."""
+        if reply.shown or reply.finished:
+            return
+        reply.releasing = True
+        now = clock.now()
+        reply.timing.gate_wait_ms = round((now - reply.ready_at) * 1000) if reply.ready_at is not None else 0
+        while reply.outbox and not reply.finished:
+            await self._deliver(reply, reply.outbox.pop(0))
+        reply.released, reply.releasing = True, False
+
+    async def _await_gate(self, reply: Reply) -> None:
+        """Wait for the gate if it hasn't opened, then open it."""
+        if reply.shown or reply.speak_at is None:
+            return
+        if (wait := reply.speak_at - clock.now()) > 0:
+            await asyncio.sleep(wait)
+        await self._release(reply)
 
     async def _maybe_finish(self, reply: Reply) -> None:
         if reply.llm_done and all(s.played for s in reply.segments):
@@ -588,12 +666,21 @@ class VoiceSession:
         record = timing.record()
         if self.rt.turn_log is not None:
             self._spawn(self.rt.turn_log.write(self.convo.session_id, record), save=True)
-        if first is not None:
+        # A reply cancelled before its gate opened was never on the page: it gets only the metrics, for the
+        # debug panel. One that failed there shows the user's turn first, so the error has something to answer.
+        shown = reply.shown
+        if not shown and outcome == "failed":
+            for message in reply.outbox:
+                if isinstance(message, dict) and message["type"] == "user_turn":
+                    await self._send(message)
+            shown = True
+        reply.outbox.clear()
+        if shown and first is not None:
             await self._send(first)
-        if undone:
+        if shown and undone:
             await self._send(mock_message(self.convo.mock))
         await self._send({"type": "metrics", **record})
-        if not reply.end_sent:
+        if shown and not reply.end_sent:
             await self._send({"type": "reply_end", "turn": reply.no, "outcome": outcome})
         if self.reply is reply:
             self.reply, self.state = None, "listening"
@@ -715,6 +802,9 @@ class VoiceSession:
                 text, speech_end, pauses = self._take_prefix()
                 await self._start_reply(text, "voice", speech_end=speech_end, pauses=pauses)
         reply = self.reply
+        # The gate opens on time even while the reply is still being prepared: the page shows the turn.
+        if reply is not None and reply.speak_at is not None and now >= reply.speak_at:
+            await self._release(reply)  # a no-op once it's open or the reply has ended
         # Resume a pause only once the user has gone quiet: Deepgram's words lag the audio,
         # so someone still talking is still interrupting even before their words arrive. Only the
         # owner's own voice holds a pause, not the room's talkers, and never past the cap without words.
