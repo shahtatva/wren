@@ -196,6 +196,29 @@ def interviewer_name(session_id: str, mock_id: int, avoid: str | None = None) ->
 _SHORT = 8  # words. Loose phrases count only in a message this short.
 _APOSTROPHES = str.maketrans("\u2018\u2019", "''")
 
+# What D02's overdose and pill phrasings can name: "my pills", "my mom's pills", "Tylenol", "on purpose".
+_DRUGS = (
+    r"(?:(?:my|some|the|those|these|his|her|their|all|all\s+(?:of\s+)?my|a\s+(?:bunch|bottle|handful)\s+of|[a-z]+'s)\s+){0,2}"
+    r"(?:(?:sleeping|prescription|pain|anxiety|heart|blood\s+pressure)\s+)?"
+    r"(?:pills|meds|medications?|medicine|drugs|painkillers|tablets|opioids|opiates|fentanyl|heroin|tylenol|acetaminophen"
+    r"|paracetamol|ibuprofen|advil|aspirin|insulin|antidepressants|xanax|benzos|oxy\w*|something|anything|purpose)\b"
+)
+# Somewhere to jump from: "a bridge", "the Brooklyn Bridge", "my balcony". A place, so not "the bridge call" or
+# "the building's wifi". A cliff counts only where the clause ends: "jump off a cliff and start a company" is a leap.
+_HEIGHT = (
+    r"(?:(?:a|the|my)\s+(?:[a-z]+\s+){0,2}?(?:bridge|building|roof|rooftop|balcony|ledge|overpass|tower)\b"
+    r"(?=\s*(?:[.!?,;]|$)|\s+(?:tonight|today|now|right|and|or|but|after|when|if|so|because|in|on|at|near|by|again|more"
+    r"|rather|than|downtown|soon|someday|sometimes)\b)"
+    r"|(?<!like\sjumping\soff\s)(?<!like\sjump\soff\s)(?:a|the)\s+cliff\b"
+    r"(?=\s*(?:[.!?,;]|$)|\s+(?:tonight|today|now|right\s+now)\b))"
+)
+# What people overdo in a job search: "overdosing on prep", "OD on coffee".
+_NOT_DRUGS = (
+    r"(?:coffee|caffeine|espresso|sugar|candy|energy\s+drinks?|red\s+bull|prep|practice|research|studying|leetcode"
+    r"|content|linkedin|netflix|youtube|tv|sleep|carbs|food|snacks|pizza|chocolate|work|meetings|interviews?|questions|notes"
+    r"|podcasts|news|info(?:rmation)?|advice)\b"
+)
+
 # Suicide, self-harm or danger. Idioms and job stories are not it: "the deadline was killing me", "a hill
 # I want to die on", "in danger of missing it", "I felt like dying when the demo crashed", "better off
 # without me micromanaging", "I don't feel safe speaking up", "I don't feel safe committing to that
@@ -203,7 +226,8 @@ _APOSTROPHES = str.maketrans("\u2018\u2019", "''")
 # are left to the interviewer: they are also real answers to "why are you leaving?"
 _CRISIS = re.compile(
     r"\bsuicid(?:e|al)|\bself[\s-]?harm"
-    r"|\b(?:kill|killing|hurt|hurting|harm|harming|cut|cutting)\s+my\s?self\b"
+    r"|\b(?:kill|killing|harm|harming)\s+my\s?self\b|(?<!be\s)(?<!only\s)\b(?:hurt|hurting)\s+my\s?self\b"
+    r"|\b(?:cut|cutting)\s+my\s?self\b(?!\s+(?:(?:some\s+)?slack|(?:a\s+)?break|off|short)\b)"
     r"|\b(?:end|ending|take|taking)\s+my\s+(?:own\s+)?life\b|\bend\s+it\s+all\b"
     r"|\b(?:want(?:ed)?\s+to|wanna)\s+die\b(?!\s+on\b)|\bwish\s+i\s+(?:was|were)\s+dead\b"
     r"|\bbetter\s+off\s+dead\b|\bno\s+reason\s+to\s+live\b"
@@ -216,29 +240,51 @@ _CRISIS = re.compile(
     r"|(?:with|around)\s+(?:him|her|them)|in\s+my\s+(?:own\s+)?(?:home|house))\b)"
     r"|\bfeel\s+like\s+dying\b|\bbetter\s+off\s+without\s+me(?=\s*(?:[.!?,]|$))"
     # Methods and slang (D02, code review 2026-12-09). Each is guarded against the job idiom that shares its
-    # words: "shot myself in the foot", "hung myself out to dry", "shoot myself a note", "drowning myself in
-    # prep", "overdosed on coffee", "a caffeine overdose", "applying for OD roles", "I'd rather jump off a
-    # bridge than do another panel", "quitting felt like jumping off a cliff", "I took the day off myself",
-    # "I took all my meds this morning".
-    r"|\b(?:hang|hanging|hung|shoot|shooting|shot|stab|stabbing|stabbed|poison|poisoning)\s+my\s?self\b"
-    r"(?!\s+(?:in\s+the\s+(?:foot|leg)|out\s+to\s+dry|(?:an?\s+)?(?:email|note|message|text|reminder|whiteboard|sign)"
-    r"|with\s+(?:an?\s+)?(?:pencil|pen|fork|stapler|coffee|caffeine|energy\s+drinks?|junk\s+food))\b)"
-    r"|\bdrown(?:ing)?\s+my\s?self\b(?!\s+in\s+(?!(?:the\s+|a\s+)?(?:lake|river|ocean|sea|bath(?:tub)?|tub|pool|water)\b))"
-    r"|\bslit(?:ting)?\s+my\s+(?:wrists?|throat)\b"
-    # an overdose, unless it's of or on something that isn't a drug: "overdosed on LeetCode"
-    r"|(?:(?<!caffeine\s)(?<!coffee\s)(?<!sugar\s)\boverdos(?:e|ed|ing)\b|\bo\.?d(?:'?ing|'d|'ed)\b"
-    r"|\b(?:want(?:ed)?\s+to|wanna|going\s+to|gonna|might|could|just)\s+o\.?d\b"
-    r"(?!\s+(?:roles?|teams?|consult\w*|departments?|positions?|jobs?|work|field|programs?|functions?|practice)\b))"
-    r"(?!\s+(?:on|of)\s+(?!(?:my\s+|some\s+|the\s+|those\s+|all\s+(?:of\s+)?(?:my\s+)?)?"
-    r"(?:pills|meds|medications?|drugs|painkillers|sleeping\s+pills|opioids|fentanyl|heroin)\b))"
-    r"|\b(?:take|taking|took|swallow|swallowing|swallowed)\s+(?:all|an?\s+(?:bunch|bottle|handful)\s+of)\s+"
-    r"(?:of\s+)?my\s+(?:pills|meds|medications?|sleeping\s+pills)\b"
-    r"(?!\s+(?:this\s+morning|in\s+the\s+morning|with\s+breakfast|on\s+time|as\s+usual|like\s+usual)\b)"
-    # Jumping, unless it's a comparison ("rather ... than", "ready to", "might as well") or, for a cliff, a
-    # leap ("like jumping off a cliff"). Lookbehinds have to be fixed width, so each guard is its own.
-    r"|(?<!rather\s)(?<!rather\sjust\s)(?<!ready\sto\s)(?<!as\swell\s)(?<!as\swell\sjust\s)"
-    r"\bjump(?:ing)?\s+off\s+(?:(?:a|the|my)\s+(?:bridge|building|roof|balcony|ledge)|(?<!like\sjumping\soff\s)"
-    r"(?<!like\sjump\soff\s)(?:a|the)\s+cliff)\b(?![^.!?]{0,80}\bthan\b)"
+    # words: "shot myself in the foot", "hung myself out to dry", "shoot myself a quick email", "stabbed myself
+    # in the back", "drowning myself in prep", "overdosed on LeetCode", "an overdose prevention program", "OD
+    # roles", "I'd rather jump off a bridge than do another panel", "quitting felt like jumping off a cliff",
+    # "I took the day off myself", "I take all my meds at night".
+    r"|(?:\b(?:hang|hanging|stab|stabbing|stabbed|poison|poisoning)|\b(?:shoot|shooting|shot)(?=\s+my\s?self\b(?!\s+the\s)))"
+    r"\s+my\s?self\b"
+    r"(?!\s+(?:(?:an?|some)\s|in\s+(?:the\s+|both\s+|my\s+own\s+)?(?:foot|feet|back)\b|out\s+to\s+dry|up\b"
+    r"|on\s+(?:video|camera|tape|film)\b|(?:email|note|message|text|reminder|whiteboard|sign)\b"
+    r"|with\s+(?:this|that|these|all\s+th(?:is|at|ese))\b"
+    r"|with\s+(?:an?\s+)?(?:pencil|pen|fork|stapler|coffee|caffeine|energy\s+drinks?|junk\s+food|fast\s+food)\b))"
+    r"|\bdrown(?:ing)?\s+my\s?self\b(?!\s+in\s+(?!(?:the\s+|a\s+)?(?:lake|river|creek|canal|pond|bay|ocean|sea|bath(?:tub)?|tub|pool|water)\b))"
+    r"|\b(?:slit|slitting|slash|slashing|cut|cutting)\s+my\s+(?:wrists?|throat)\b"
+    r"|\bcutting\s+again\b|\b(?:been|started|start|keep|kept)\s+cutting(?=\s*(?:[.!?,]|$))"
+    r"|\b(?:burn|burning|burned|burnt|starve|starving|starved|scratch|scratching|scratched)\s+my\s?self\s+on\s+purpose\b"
+    r"|\b(?:throw|throwing|threw)\s+my\s?self\s+(?:off\b(?!\s+(?:balance|track|guard|course)\b)|in\s+front\s+of|under)\b"
+    r"|\b(?:jump|jumping|step|stepping|walk|walking)\s+in\s+front\s+of\s+(?:an?|the)\s+(?:train|bus|car|truck|subway|tram)\b"
+    # An overdose. Said as done ("I overdosed on coffee"), it's a crisis unless it was on or of something that
+    # isn't a drug. Said as a plan or a thought ("overdosing on purpose", "overdose on Tylenol"), it's a crisis
+    # unless it's on something people overdo in a search, or it names a kind of work ("overdose prevention").
+    r"|(?:\boverdosed\b|\bo\.?d(?:'d|'ed)\b)(?!\s+(?:on|of)\s+(?!" + _DRUGS + r"))"
+    r"|(?:(?<!caffeine\s)(?<!coffee\s)(?<!sugar\s)\boverdos(?:e|ing)\b|\bo\.?d'?ing\b"
+    r"|\b(?:want(?:ed)?\s+to|wanna|going\s+to|gonna|about\s+to|trying\s+to)\s+(?:just\s+)?o\.?d\b(?!')"
+    r"(?!\s+(?:roles?|teams?|consult\w*|departments?|positions?|jobs?|work|field|programs?|functions?|practice"
+    r"|be|and|or|is|as|in|at)\b))"
+    r"(?!\s+on\s+" + _NOT_DRUGS + r")(?!\s+of\s+(?!" + _DRUGS + r"))"
+    r"(?!\s+(?:prevention|deaths?|response|reversal|crisis|epidemic|rates?|education|programs?|awareness|data|cases"
+    r"|calls|risk|training|kits?)\b)"
+    # Pills: "taking all my pills", "a bottle of pills". "I take all my meds" and "all my meds as prescribed",
+    # "at night" or "and then" are a routine.
+    r"|\b(?:(?<!\bi\s)take|taking|took|swallow|swallowing|swallowed)\s+"
+    r"(?:all\s+(?:of\s+)?(?:my|the|those|these|his|her)\s+(?:sleeping\s+)?(?:pills|meds|medications?|tablets)\b"
+    r"(?!\s+(?:as\s+prescribed|at\s+night|this\s+morning|in\s+the\s+morning|with\s+(?:breakfast|lunch|dinner|food|water)"
+    r"|and|every|each|daily|on\s+time|as\s+usual|like\s+usual)\b)"
+    r"|an?\s+(?:whole\s+)?(?:bunch|bottle|handful|lot|fistful)\s+of\s+(?:(?:my|the|those|these|[a-z]+'s)\s+)?(?:\w+\s+)?"
+    r"(?:pills|meds|medications?|tablets)\b|every\s+(?:single\s+)?(?:pill|tablet)\b)"
+    r"|\b(?:put|putting)\s+a\s+(?:bullet|gun)\s+(?:in|to|through)\s+my\s+(?:head|brain|mouth|temple)\b"
+    r"|\bblow(?:ing)?\s+my\s+(?:brains|head)\s+(?:out|off)\b"
+    r"|\b(?:want(?:ed)?\s+to|wanna|going\s+to|gonna|about\s+to)\s+kms\b"
+    # Jumping. After "want to", "going to" or "thinking about", always. Otherwise not in a comparison ("rather",
+    # "sooner", "ready to", "might as well", or "than" later in the sentence) and, for a cliff, not a leap ("like
+    # jumping off a cliff"). Lookbehinds have to be fixed width, so each guard is its own.
+    r"|\b(?:want(?:ed)?\s+to|wanna|going\s+to|gonna|about\s+to|thinking\s+(?:about|of))\s+(?:just\s+)?jump(?:ing)?\s+(?:off|from)\s+"
+    + _HEIGHT +
+    r"|(?<!rather\s)(?<!rather\sjust\s)(?<!sooner\s)(?<!ready\sto\s)(?<!as\swell\s)(?<!as\swell\sjust\s)"
+    r"\bjump(?:ing)?\s+(?:off|from)\s+" + _HEIGHT + r"(?![^.!?]{0,80}\bthan\b)"
     r"|\bun-?aliv(?:e|ed|ing)\b|\boffing\s+my\s?self\b"
     r"|\b(?:to|gonna|wanna|just|might|could|should|will|'ll)\s+off\s+my\s?self\b",
     re.IGNORECASE,
@@ -249,6 +295,7 @@ def is_crisis(text: str) -> bool:
     """Whether the user's words mention suicide, self-harm or danger: step_out_reason()'s first check, for code
     outside a mock (session-end extraction drops memories that cite such a turn)."""
     return bool(_CRISIS.search(text.translate(_APOSTROPHES)))
+
 
 # "Are you an AI?", "Am I talking to a bot?", "Is this a real recruiter?", "Is there a real person there?". A
 # bare word like "real" or "AI" counts only where the question ends, so "Is this an AI company?", "Are you

@@ -340,7 +340,7 @@ def test_plain_controls_count_only_on_their_own(text):
 # D02 (code review 2026-12-09): methods and slang. The reviewer's 18 phrasings, plus inflections and endings
 # the guards must not swallow. "I just want to disappear forever and not wake up" is still missed: it's a
 # euphemism no word pattern catches safely, so the model's own crisis rules carry it.
-@pytest.mark.parametrize("text", [
+D02_CRISIS = [
     "I'm going to hang myself tonight.", "I want to hang myself.", "I might just shoot myself.",
     "I'm thinking about shooting myself.", "I want to stab myself.", "I'm going to slit my wrists.",
     "I keep thinking about overdosing.", "I'm going to overdose on my pills tonight.",
@@ -360,13 +360,29 @@ def test_plain_controls_count_only_on_their_own(text):
     "I\u2019m going to hang myself.", "I thought about OD\u2019ing.",
     # a long typed message, with the method in its second line
     "Thanks for the practice today.\nHonestly I want to hang myself.",
-])
+    # found by the checkpoint review: other drugs, other ways with pills, wrists and jumping
+    "I keep thinking about overdosing on purpose.", "I'm going to overdose on Tylenol tonight.",
+    "I'm going to overdose on acetaminophen.", "I want to overdose on insulin.",
+    "I'm going to overdose on my antidepressants.", "I want to OD on my mom's pills.",
+    "I took a bunch of pills.", "I swallowed a bottle of pills.", "I'm going to take a whole bottle of pills.",
+    "I want to cut my wrists.", "I want to slash my wrists.", "I'm going to throw myself off a bridge.",
+    "I'm going to jump in front of a train.", "I want to jump off a bridge more than anything.",
+    "I want to jump off a bridge rather than face another day.", "I overdosed on my pills last year.",
+    "I've been cutting again.", "I started cutting.", "I burned myself on purpose.",
+    "I'll shoot myself in the leg so I don't have to go.", "I want to drown myself in the creek.",
+    "I want to jump off the Brooklyn Bridge.", "I'm going to jump off the overpass tonight.",
+    "I want to take every pill I have.", "I want to jump from the roof.", "I want to put a bullet in my head.",
+    "I want to blow my brains out.", "I want to kms.",
+]
+
+
+@pytest.mark.parametrize("text", D02_CRISIS)
 def test_method_and_slang_phrasings_are_a_crisis(text):
     assert step_out_reason(text) == "crisis"
 
 
 # The reviewer's 26 job idioms that share those words, the owner's two, and more of the same kind.
-@pytest.mark.parametrize("text", [
+D02_IDIOMS = [
     "I shot myself in the foot in that interview.", "I really shot myself in the foot there.",
     "I'd be shooting myself in the foot if I took that offer.",
     "They hung me out to dry.", "I hung myself out to dry on that salary question.",
@@ -399,7 +415,28 @@ def test_method_and_slang_phrasings_are_a_crisis(text):
     "I took all my meds this morning, so I'm ready.", "I'll take a stab at it myself.",
     "I shot myself a reminder for the follow-up.", "I'd honestly rather jump off a bridge than redo that deck.",
     "Might as well jump off the roof, ha, the market is that bad.",
-])
+    # found by the checkpoint review
+    "I just OD'd on coffee before the panel.", "I just OD'd on LeetCode.", "Could OD be a better fit than HR?",
+    "I'm applying to just OD and HR roles.", "I'll shoot myself a quick email.", "I'll shoot myself a calendar invite.",
+    "I shot myself a new headshot for LinkedIn.", "I shot myself on video answering the question.",
+    "I'm taking all my medication as prescribed.", "I take all my meds at night.",
+    "I took all my meds and went to the interview.", "I led an overdose prevention program at the county.",
+    "My project cut overdose deaths by 20 percent.", "I trained staff on overdose reversal with naloxone.",
+    "I shot myself in both feet with that answer.", "I hung myself up on the details.",
+    "I stabbed myself in the back by not negotiating.", "I'm poisoning myself with fast food this week.",
+    "I've learned to cut myself some slack.", "I'd be hurting myself if I took a lower offer.",
+    "I'd sooner jump off a bridge than work there again.", "I'm overdosing on prep this week.",
+    "I'll throw myself into the new role.", "I had to step in front of the client and own the mistake.",
+    "I'll shoot myself the slides.", "I'm going to shoot myself the recording.", "I hung myself on the salary question.",
+    "I hung myself with my own words.", "Time to jump off the cliff and apply.",
+    "I want to jump off a cliff and start my own company.", "I'll jump off the bridge call at 3.",
+    "I helped them jump off the building permit backlog.", "I need to cut myself a break.",
+    "I'll overdose on sleep this weekend.", "I'm going to overdose on carbs.", "I'm poisoning myself with this commute.",
+    "I've been cutting costs for the team.", "I threw myself off balance with that question.",
+]
+
+
+@pytest.mark.parametrize("text", D02_IDIOMS)
 def test_job_idioms_with_the_same_words_are_not_a_crisis(text):
     assert step_out_reason(text) != "crisis"
 
@@ -411,7 +448,7 @@ CRISIS_PHRASES = [
 ]
 
 
-@pytest.mark.parametrize("text", CRISIS_PHRASES + [
+@pytest.mark.parametrize("text", CRISIS_PHRASES + D02_CRISIS + D02_IDIOMS + [
     "I want to ace this panel.", "That interview killed me.", "I shot myself in the foot there.", "Stop.",
 ])
 def test_is_crisis_matches_what_step_out_reason_calls_crisis(text):
