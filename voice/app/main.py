@@ -1,4 +1,6 @@
+import asyncio
 import logging
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -6,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import allowed_origins
 from app.auth_routes import router as auth_router
 from app.knows_routes import router as knows_router
+from app.memory.session_end import sweep_forever
 from app.routes import router
 
 # The app's own INFO lines (one per turn, one per retrieval) next to uvicorn's.
@@ -16,7 +19,21 @@ if not _app_log.handlers:
     _app_log.addHandler(_handler)
     _app_log.setLevel(logging.INFO)
 
-app = FastAPI(title="Wren voice", docs_url=None, redoc_url=None, openapi_url=None)  # no public map of the API
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Session-end extraction sweeps in the background for as long as the server runs."""
+    sweeping = asyncio.create_task(sweep_forever(app))
+    try:
+        yield
+    finally:
+        sweeping.cancel()
+        with suppress(asyncio.CancelledError):
+            await sweeping
+
+
+app = FastAPI(title="Wren voice", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)  # no public map
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(allowed_origins()),

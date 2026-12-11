@@ -51,6 +51,10 @@ class Memory(Protocol):
 
     async def close_session(self, session_id: str, user_id: UUID, now: datetime) -> None: ...
 
+    # A conversation picked back up from the registry is live again: clear its end, so the database never calls a
+    # live session finished, and so an extraction that read it before can't land (store.write_extraction).
+    async def reopen(self, session_id: str, user_id: UUID) -> None: ...
+
     # A conversation that began with memory off: its row under the id it has, with these turns. Returns its background.
     async def save_session(
         self, session_id: str, user_id: UUID, mode: str, tz: str, turns: list[dict], now: datetime
@@ -86,6 +90,9 @@ class NoMemory:
         return None
 
     async def close_session(self, session_id, user_id, now):
+        return None
+
+    async def reopen(self, session_id, user_id):
         return None
 
     async def save_session(self, session_id, user_id, mode, tz, turns, now):
@@ -243,6 +250,13 @@ class PostgresMemory:
         def work(conn):
             with store.as_user(conn, user_id):
                 store.end_session(conn, UUID(session_id), now)
+
+        await asyncio.to_thread(self._run, work)
+
+    async def reopen(self, session_id, user_id):
+        def work(conn):
+            with store.as_user(conn, user_id):
+                store.reopen_session(conn, UUID(session_id))
 
         await asyncio.to_thread(self._run, work)
 

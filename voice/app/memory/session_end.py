@@ -377,3 +377,21 @@ class GeminiModels:
 
     def summarize(self, memories, pipeline):
         return summary.summarize(memories, pipeline, self._settings)
+
+
+async def sweep_forever(app, idle_s: float | None = None) -> None:
+    """The background loop main.py's lifespan starts. Every tuning.sweep_s, or as soon as the job is woken, it runs one
+    sweep. With no runtime yet (it's built on the first request), or a runtime with no job (tests), it waits and looks
+    again. An error in one sweep is logged, and the loop carries on."""
+    idle_s = Tuning().sweep_s if idle_s is None else idle_s
+    while True:
+        runtime = getattr(app.state, "runtime", None)
+        job = getattr(runtime, "extraction", None)
+        if job is None:
+            await asyncio.sleep(idle_s)
+            continue
+        try:
+            await job.run_once(runtime.registry)
+        except Exception as e:
+            logger.error("session-end sweep failed: %s", type(e).__name__)
+        await job.wait(runtime.tuning.sweep_s)

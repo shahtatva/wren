@@ -27,6 +27,7 @@ from tests.voice_fakes import (
     FakeTts,
     FlakyMemory,
     RecordingMemory,
+    USER,
     SavingMemory,
     Wire,
     make_runtime,
@@ -1280,3 +1281,99 @@ def test_a_reconnect_shown_the_interviewer_keeps_it_when_the_old_socket_closes(c
         assert "running a mock interview" in chat.calls[3][0]["content"]  # the new socket's reply came from the interviewer
     finally:
         app.state.runtime = None
+
+
+# ---------- session-end extraction ----------
+
+
+class RecordingJob:
+    """Stands in for the extraction job: records what had been saved each time it was woken."""
+
+    def __init__(self, memory):
+        self.memory, self.woken = memory, []
+
+    def wake(self):
+        self.woken.append(len(self.memory.appended))
+
+    async def wait(self, timeout):
+        await asyncio.sleep(timeout)
+
+    async def run_once(self, registry):
+        return None
+
+
+class SlowSavingMemory(RecordingMemory):
+    """Saves take a moment, as over a real connection; it also records each reopen."""
+
+    def __init__(self):
+        super().__init__()
+        self.reopened = []
+
+    async def append(self, session_id, user_id, turns):
+        await asyncio.sleep(0.3)
+        await super().append(session_id, user_id, turns)
+
+    async def reopen(self, session_id, user_id):
+        self.reopened.append((session_id, user_id))
+
+
+def test_sockets_count_up_and_down_across_a_reconnect():
+    runtime = make_runtime(FakeChat([OPENING, ["Noted."]]), stt=None)
+    with voice_session(runtime) as (ws, wire, ready):
+        play(ws, wire, turn=1)
+        convo = runtime.registry.get(ready["session_id"])
+        assert convo.sockets == 1
+    _wait_for(lambda: convo.sockets == 0, seconds=3)
+    assert convo.sockets == 0
+    with voice_session(runtime, session_id=convo.session_id) as (ws, wire, ready):
+        assert ready["resumed"] is True and convo.sockets == 1
+    _wait_for(lambda: convo.sockets == 0, seconds=3)
+    assert convo.sockets == 0 and runtime.registry.get(convo.session_id) is convo
+
+
+def test_end_marks_the_conversation_and_wakes_the_job_after_the_saves():
+    memory = SlowSavingMemory()
+    runtime = make_runtime(FakeChat([OPENING]), stt=None, memory=memory)
+    runtime.extraction = job = RecordingJob(memory)
+    with voice_session(runtime) as (ws, wire, ready):
+        play(ws, wire, turn=1)
+        convo = runtime.registry.get(ready["session_id"])
+        assert convo.ended is False
+        ws.send_json({"type": "end"})
+        _wait_for(lambda: job.woken, seconds=3)
+    assert convo.ended is True
+    assert job.woken == [1]  # the opening's save had landed before the job was woken
+
+
+def test_a_resume_reopens_the_session():
+    memory = SlowSavingMemory()
+    runtime = make_runtime(FakeChat([OPENING, ["Noted."]]), stt=None, memory=memory)
+    with voice_session(runtime) as (ws, wire, ready):
+        play(ws, wire, turn=1)
+        session_id = ready["session_id"]
+        ws.send_json({"type": "end"})
+    convo = runtime.registry.get(session_id)
+    _wait_for(lambda: convo.sockets == 0, seconds=3)
+    assert memory.reopened == []
+    with voice_session(runtime, session_id=session_id) as (ws, wire, ready):
+        assert ready["resumed"] is True
+        _wait_for(lambda: memory.reopened, seconds=2)  # off the path to "ready"
+        assert memory.reopened == [(session_id, USER)]
+        assert convo.ended is False  # live again: the page's earlier "end" no longer counts
+
+
+def test_a_hello_for_an_extracted_session_starts_a_new_one():
+    memory = SavingMemory()  # memory on: its conversations have a row to extract
+    chat = FakeChat([OPENING, OPENING])
+    runtime = make_runtime(chat, stt=None, memory=memory)
+    with voice_session(runtime) as (ws, wire, ready):
+        play(ws, wire, turn=1)
+        old = ready["session_id"]
+        ws.send_json({"type": "end"})
+    _wait_for(lambda: runtime.registry.get(old).sockets == 0, seconds=3)
+    assert [c.session_id for c in runtime.registry.take_over(time.monotonic(), 300.0, 1800.0)] == [old]  # the job took it
+    # The database won't resume an extracted session (store.load_transcript), so the memory opens a new one.
+    with voice_session(runtime, session_id=old) as (ws, wire, ready):
+        assert ready["session_id"] != old and ready["resumed"] is False
+        play(ws, wire, turn=1)  # a new session gets its opening
+    assert len(chat.calls) == 2

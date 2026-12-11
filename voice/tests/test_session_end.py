@@ -464,3 +464,50 @@ def test_once_a_session_is_set_aside_the_users_later_sessions_go_ahead():
     clock.t += FAST.extract_retry_s
     assert sweep(job) == SweepCounts(1, 0, 1, 1, False)
     assert [w[0].id for w in store.writes] == [second.id]
+
+
+# ---------- the sweep loop ----------
+
+from types import SimpleNamespace  # noqa: E402
+
+from app.memory.session_end import sweep_forever  # noqa: E402
+
+
+def test_the_sweep_survives_an_error(caplog):
+    class Flaky:
+        def __init__(self):
+            self.sweeps = 0
+
+        async def run_once(self, registry):
+            self.sweeps += 1
+            if self.sweeps == 1:
+                raise RuntimeError("database down")
+
+        async def wait(self, timeout):
+            await asyncio.sleep(timeout)
+
+    job = Flaky()
+    app = SimpleNamespace(state=SimpleNamespace(runtime=SimpleNamespace(extraction=job, registry=ConversationRegistry(), tuning=FAST)))
+
+    async def run_a_while():
+        task = asyncio.create_task(sweep_forever(app))
+        for _ in range(100):
+            await asyncio.sleep(0.02)
+            if job.sweeps >= 2:
+                break
+        task.cancel()
+
+    asyncio.run(run_a_while())
+    assert job.sweeps >= 2
+    assert any("RuntimeError" in r.getMessage() for r in caplog.records if r.levelname == "ERROR")
+
+
+def test_the_sweep_does_nothing_with_no_runtime_or_no_job():
+    for state in (SimpleNamespace(), SimpleNamespace(runtime=SimpleNamespace(extraction=None, tuning=FAST))):
+        async def run_briefly():
+            task = asyncio.create_task(sweep_forever(SimpleNamespace(state=state), idle_s=0.01))
+            await asyncio.sleep(0.05)
+            assert not task.done()  # still looking, quietly
+            task.cancel()
+
+        asyncio.run(run_briefly())

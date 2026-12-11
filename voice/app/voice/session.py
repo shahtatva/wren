@@ -160,6 +160,7 @@ class VoiceSession:
         self._send_lock = asyncio.Lock()
         self._socket_open = True
         self._closing = False
+        self._attached = False  # this socket counts in convo.sockets
         self._stt_retry: asyncio.Task | None = None
 
     @property
@@ -210,6 +211,7 @@ class VoiceSession:
         if known is not None and known.user_id == self.user_id:
             self.convo = known
             self.memory = await adopt(self.memory, known, datetime.now(timezone.utc))
+            self._spawn(self._reopen(), save=True)  # off the path to "ready"
         else:
             now = datetime.now(timezone.utc)
             try:
@@ -224,6 +226,9 @@ class VoiceSession:
                 has_row=self.memory.status == "on",
             )
             self.rt.registry.put(self.convo)
+        self.convo.sockets += 1  # session-end extraction waits for every socket to let go
+        self.convo.ended = False
+        self._attached = True
         self.endpoint.hold_s = self.rt.tuning.hold_s(self.convo.turn_mode)  # a reconnect can land mid-mock
         self.room = self.convo.room  # a reconnect mustn't forget what the room sounds like
         resumed = bool(self.convo.turns)
@@ -270,6 +275,16 @@ class VoiceSession:
                 logger.warning("closing the session failed: %s: %s", type(e).__name__, e)
         if self._saves:
             await asyncio.wait(list(self._saves), timeout=5)
+        if self._attached:
+            self.convo.sockets -= 1
+            if self.rt.extraction is not None:
+                self.rt.extraction.wake()  # after the saves, so the job reads every turn
+
+    async def _reopen(self) -> None:
+        try:
+            await self.memory.reopen(self.convo.session_id, self.user_id)
+        except Exception as e:
+            logger.warning("reopening the session failed: %s: %s", type(e).__name__, e)
 
     # --- speech-to-text ---
 
@@ -620,6 +635,7 @@ class VoiceSession:
             elif isinstance(msg, Mic):
                 await self._on_mic(msg.on)
             elif isinstance(msg, End):
+                self.convo.ended = True  # session-end extraction takes it once no socket is attached
                 return
 
     async def _on_user_text(self, text: str) -> None:

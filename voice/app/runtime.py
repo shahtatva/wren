@@ -16,6 +16,7 @@ from app.chat import make_chat
 from app.config import VoiceSettings, load_settings, load_voice_settings
 from app.conversation import ConversationRegistry
 from app.memory.live import Memory, MemoryProvider
+from app.memory.session_end import ExtractionJob
 from app.turn import Chat
 from app.voice.metrics import TurnLog
 from app.voice.stt import Stt, connect_nova
@@ -44,6 +45,7 @@ class Runtime:
     tts: Tts | None  # None: replies arrive as text only
     turn_log: TurnLog | None = None
     auth: SupabaseAuth | None = None  # None: no sign-in, only the loopback dev identity
+    extraction: ExtractionJob | None = None  # None: sessions aren't extracted when they end (tests)
 
 
 def build_runtime() -> Runtime:
@@ -64,6 +66,7 @@ def build_runtime() -> Runtime:
         ),
         turn_log=TurnLog(LOG_DIR / "turns.jsonl"),
         auth=SupabaseAuth(settings.supabase_url, settings.supabase_secret_key),
+        extraction=ExtractionJob.build(settings, tuning),
     )
 
 

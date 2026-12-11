@@ -244,3 +244,16 @@ def test_a_failed_embedding_changes_nothing(monkeypatch):
 def test_no_memory_refuses_what_wren_knows():
     with pytest.raises(MemoryOff):
         asyncio.run(NoMemory("no schema").knows(USER))
+
+
+def test_a_reopen_clears_the_sessions_end_as_the_user(monkeypatch):
+    connections(monkeypatch, LiveConn())
+    session_id, done = "aff96a67-de52-4634-8046-6753f2e54a1c", []
+    monkeypatch.setattr(store, "as_user", lambda conn, user_id: done.append(("as", user_id)) or contextlib.nullcontext(conn))
+    monkeypatch.setattr(store, "reopen_session", lambda conn, sid: done.append(("reopen", sid)))
+    asyncio.run(PostgresMemory(SETTINGS).reopen(session_id, USER))
+    assert done == [("as", USER), ("reopen", UUID(session_id))]
+
+
+def test_no_memory_has_nothing_to_reopen():
+    assert asyncio.run(NoMemory("no schema").reopen("any-id", USER)) is None
