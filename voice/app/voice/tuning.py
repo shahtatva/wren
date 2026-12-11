@@ -24,6 +24,13 @@ class Tuning:
     save_retry_s: float = 1.0  # a turn whose save failed is saved once more after this pause
     pipeline_days: int = 7
     opener_feedback: int = 3  # how many of the latest feedback memories the opener sees
+    # Session-end extraction (memory/session_end.py)
+    extract_after_s: float = 300.0  # a conversation with no socket and no turn is over after this long quiet
+    sweep_s: float = 60.0  # how often the job looks for finished sessions, unless it's woken sooner
+    extract_retry_s: float = 120.0  # a session whose extraction failed is tried once more after this
+    rate_limit_pause_s: float = 900.0  # a rate-limit answer pauses the whole job this long
+    memory_off_evict_s: float = 1800.0  # a conversation that began with memory off leaves the registry after this
+    knows_saving_window_s: float = 600.0  # "What Wren knows" says it's saving for a session that ended this recently
     mock_questions: int = 4  # an interviewer's main questions; the last is "what questions do you have for me?"
     max_reply_tokens: int = 400
     max_step_out_tokens: int = 800  # the reply after a step-out: debriefs ran into the usual cap and lost their fix

@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import replace
 from uuid import UUID
 
@@ -15,14 +16,75 @@ def test_registry_returns_conversations_by_session_id():
     assert registry.get("nope") is None
 
 
-def test_registry_evicts_idle_conversations():
-    registry = ConversationRegistry(max_idle_s=60)
-    old = Conversation(session_id="old", user_id=USER, mode="checkin", tz="UTC", last_active=100.0)
-    fresh = Conversation(session_id="fresh", user_id=USER, mode="checkin", tz="UTC", last_active=150.0)
-    registry.put(old)
-    registry.put(fresh)
-    registry.evict_idle(now=170.0)
-    assert registry.get("old") is None and registry.get("fresh") is fresh
+def convo_at(session_id: str, last_active: float, **fields) -> Conversation:
+    return Conversation(session_id=session_id, user_id=USER, mode="checkin", tz="UTC", last_active=last_active, **fields)
+
+
+def test_an_ended_conversation_with_no_socket_is_over_at_once():
+    registry = ConversationRegistry()
+    ended = convo_at("ended", 100.0, ended=True)
+    registry.put(ended)
+    assert registry.take_over(now=100.5, after_s=300.0, off_after_s=1800.0) == [ended]
+
+
+def test_a_quiet_conversation_is_over_after_extract_after_s():
+    registry = ConversationRegistry()
+    quiet, recent = convo_at("quiet", 100.0), convo_at("recent", 350.0)
+    registry.put(quiet)
+    registry.put(recent)
+    assert registry.take_over(now=399.0, after_s=300.0, off_after_s=1800.0) == []
+    assert registry.take_over(now=400.0, after_s=300.0, off_after_s=1800.0) == [quiet]
+    assert registry.get("recent") is recent
+
+
+def test_a_conversation_with_a_socket_is_never_taken():
+    registry = ConversationRegistry()
+    attached = convo_at("attached", 0.0, ended=True, sockets=1)
+    off = convo_at("off", 0.0, has_row=False, sockets=1)
+    registry.put(attached)
+    registry.put(off)
+    assert registry.take_over(now=10_000.0, after_s=300.0, off_after_s=1800.0) == []
+    assert registry.get("attached") is attached and registry.get("off") is off
+
+
+def test_a_conversation_mid_turn_is_never_taken():
+    registry = ConversationRegistry()
+    busy = convo_at("busy", 0.0, ended=True)
+    registry.put(busy)
+
+    async def during_a_turn():
+        async with busy.lock:
+            return registry.take_over(now=10_000.0, after_s=300.0, off_after_s=1800.0)
+
+    assert asyncio.run(during_a_turn()) == []
+    assert registry.get("busy") is busy
+    assert registry.take_over(now=10_000.0, after_s=300.0, off_after_s=1800.0) == [busy]
+
+
+def test_a_memory_off_conversation_is_dropped_after_off_after_s_and_never_returned():
+    # It has no row, so there's nothing to extract. It stays for a reconnect until it has been quiet a while.
+    registry = ConversationRegistry()
+    off = convo_at("off", 100.0, has_row=False, ended=True)
+    registry.put(off)
+    assert registry.take_over(now=500.0, after_s=300.0, off_after_s=1800.0) == []
+    assert registry.get("off") is off
+    assert registry.take_over(now=1900.0, after_s=300.0, off_after_s=1800.0) == []
+    assert registry.get("off") is None
+
+
+def test_taken_conversations_leave_the_registry():
+    registry = ConversationRegistry()
+    a, b = convo_at("a", 0.0, ended=True), convo_at("b", 0.0)
+    registry.put(a)
+    registry.put(b)
+    assert registry.take_over(now=1000.0, after_s=300.0, off_after_s=1800.0) == [a, b]
+    assert registry.get("a") is None and registry.get("b") is None
+    assert registry.take_over(now=1000.0, after_s=300.0, off_after_s=1800.0) == []
+
+
+def test_a_new_conversation_has_no_socket_and_isnt_ended():
+    convo = convo_at("s1", 0.0)
+    assert (convo.sockets, convo.ended) == (0, False)
 
 
 def test_history_turn_record_marks_interruptions_only_when_true():

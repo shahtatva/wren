@@ -75,6 +75,8 @@ class Conversation:
     room: RoomTalk = field(default_factory=RoomTalk)  # how loud the room's talkers get: kept across reconnects
     # False when it began with memory off: its session has no row yet, so nothing can be saved to it (live.adopt)
     has_row: bool = True
+    sockets: int = 0  # voice sockets attached right now. Session-end extraction waits until there are none
+    ended: bool = False  # the page sent "end": extract it as soon as no socket is attached
 
     @property
     def turn_mode(self) -> str:
@@ -114,8 +116,7 @@ def reply_runs(parts: Iterable[tuple[str, int | None]]) -> list[tuple[str, int |
 
 
 class ConversationRegistry:
-    def __init__(self, max_idle_s: float = 1800.0):
-        self._max_idle_s = max_idle_s
+    def __init__(self):
         self._conversations: dict[str, Conversation] = {}
 
     def get(self, session_id: str) -> Conversation | None:
@@ -124,8 +125,20 @@ class ConversationRegistry:
     def put(self, convo: Conversation) -> None:
         self._conversations[convo.session_id] = convo
 
-    def evict_idle(self, now: float | None = None) -> None:
-        now = time.monotonic() if now is None else now
+    def take_over(self, now: float, after_s: float, off_after_s: float) -> list[Conversation]:
+        """Remove and return the conversations that are over, for session-end extraction: no socket attached, no
+        turn running, and the page ended it or it has been quiet for after_s. One that began with memory off has
+        no row to extract, so it's dropped without being returned once it has been quiet for off_after_s. Nothing
+        with a socket attached, or mid-turn, is ever removed."""
+        taken = []
         for session_id, convo in list(self._conversations.items()):
-            if now - convo.last_active > self._max_idle_s:
+            if convo.sockets > 0 or convo.lock.locked():
+                continue
+            quiet = now - convo.last_active
+            if not convo.has_row:
+                if quiet >= off_after_s:
+                    del self._conversations[session_id]
+            elif convo.ended or quiet >= after_s:
                 del self._conversations[session_id]
+                taken.append(convo)
+        return taken

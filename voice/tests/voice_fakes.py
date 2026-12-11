@@ -11,6 +11,7 @@ import json
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 from uuid import UUID
 
 import anyio
@@ -32,6 +33,7 @@ ORIGIN = "http://localhost:3000"
 FAST = Tuning(
     confirm_window_s=0.3, hello_timeout_s=0.5, idle_s=60.0, hold_checkin_s=0.0, playback_grace_s=0.5, save_retry_s=0.0,
 )
+FAST = replace(FAST, extract_after_s=0.2, sweep_s=0.05, extract_retry_s=0.1, rate_limit_pause_s=0.3)  # session-end extraction
 SEGMENT_BYTES = 4800  # one fake TTS chunk: 2400 samples, 100 ms at 24 kHz
 
 
