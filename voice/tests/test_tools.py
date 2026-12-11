@@ -442,3 +442,22 @@ def test_a_pause_waits_between_turns_but_not_before_the_first(monkeypatch):
     scenario = Scenario("two", "checkin", lambda: Conversation("s", USER, "checkin", "UTC"), ("One.", "Two."))
     asyncio.run(run_scenario(scenario, FakeChat([["Hi."], ["Hi."]]), Tuning(), pause_s=6.0))
     assert slept == [6.0]
+
+
+def test_paused_sample_inserts_the_pauses(monkeypatch):
+    import io
+    import wave
+
+    from app.tools import paused_sample
+
+    async def tone(text, key, model):  # 0.5 s of a 440 Hz tone at 16 kHz, as Aura-2 would return PCM
+        import math
+
+        return b"".join(int(8000 * math.sin(2 * math.pi * 440 * i / 16000)).to_bytes(2, "little", signed=True) for i in range(8000))
+
+    monkeypatch.setattr(paused_sample, "synthesize", tone)
+    data = paused_sample.build(["a", 0.6, "b"], "key", "model")
+    with wave.open(io.BytesIO(data), "rb") as wav:
+        assert (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) == (1, 2, 16000)
+        seconds = wav.getnframes() / wav.getframerate()
+    assert abs(seconds - 1.6) <= 0.02

@@ -23,6 +23,7 @@ import argparse
 import array
 import asyncio
 import json
+import math
 import random
 import sys
 import time
@@ -44,16 +45,37 @@ QUESTION = "Sprout moved my screen to Monday morning."
 TIMELINE = ((8.0, QUESTION), (13.8, INTERRUPTION))  # seconds into the fake mic
 LENGTH_S = 26.0
 BARGE_IN_TARGET_MS = 300
+# While Wren plays, Chrome's echo cancellation and gain control duck the mic: an interruption as loud as the
+# question in the file reaches the page at about a third of the question's level there (0.1 against 0.3-0.5,
+# 2026-12-11). Three times the question's level in the file puts it at the question's level on the page.
+INTERRUPTION_GAIN = 3.0
 SOUND = 0.01  # mic level that counts as the user's voice; the fake room sits near 0.0003
 
 
+def voiced_rms(clip: array.array, rate: int = 16000) -> float:
+    """RMS over the 20 ms frames that carry voice (louder than a tenth of the loudest frame)."""
+    n = rate // 50
+    levels = [math.sqrt(sum(x * x for x in clip[i : i + n]) / n) for i in range(0, len(clip) - n + 1, n)]
+    loud = [level for level in levels if level > 0.1 * max(levels)]
+    return math.sqrt(sum(level * level for level in loud) / len(loud))
+
+
 def build_mic(path: Path) -> None:
+    """Quiet room, the question, then the interruption, at the question's level as the page hears it: the owner
+    talks over Wren as loud as they asked their question (docs/superpowers/specs/2026-12-10-listening-controls-design.md,
+    decision 6). The room-noise rule stays as it is."""
     voice = load_voice_settings()
     rate = 16000
     samples = array.array("h", (random.randint(-30, 30) for _ in range(int(LENGTH_S * rate))))
+    clips = []
     for at, text in TIMELINE:
         clip = array.array("h")
         clip.frombytes(asyncio.run(synthesize(text, voice.deepgram_api_key, voice.deepgram_tts_model)))
+        clips.append((at, clip))
+    question = voiced_rms(clips[0][1])
+    for i, (at, clip) in enumerate(clips):
+        gain = question / voiced_rms(clip) * (INTERRUPTION_GAIN if i else 1.0)
+        clip = array.array("h", (max(-32768, min(32767, round(x * gain))) for x in clip))
         start = int(at * rate)
         samples[start : start + len(clip)] = clip[: len(samples) - start]
     path.parent.mkdir(parents=True, exist_ok=True)
