@@ -17,6 +17,7 @@ from app.main import app
 from app.memory.live import MemoryProvider, NoMemory
 from app.memory.types import Profile
 from app.voice.events import SpeechStarted, Transcript
+from app.voice.protocol import USER_TEXT_MAX
 from tests.voice_fakes import (
     FAST,
     ORIGIN,
@@ -900,9 +901,23 @@ def test_a_rejected_message_is_logged_without_its_text(caplog):
     with voice_session(make_runtime(FakeChat([OPENING]), stt=None)) as (ws, wire, _):
         play(ws, wire, turn=1)
         with caplog.at_level(logging.INFO, logger="app.voice.session"):
-            ws.send_json({"type": "user_text", "text": "my private story " * 200})
+            ws.send_json({"type": "user_text", "text": "my private story " * 400})
             wire.quiet(0.2)
     assert "ignoring a bad client message" in caplog.text and "private story" not in caplog.text
+
+
+def test_typed_text_over_the_cap_gets_a_too_long_error_and_the_session_goes_on():
+    # Live session aff96a67 (2026-12-10): a pasted job description was dropped with no word to the page.
+    chat = FakeChat([OPENING, ["Got it."]])
+    with voice_session(make_runtime(chat, stt=None)) as (ws, wire, _):
+        play(ws, wire, turn=1)
+        ws.send_json({"type": "user_text", "text": "x" * (USER_TEXT_MAX + 1)})
+        error, seen = wire.until("error")
+        assert error["code"] == "too_long" and "6,000" in error["message"]
+        assert not any(m["type"] == "user_turn" for m in seen), "nothing reached Wren"
+        ws.send_json({"type": "user_text", "text": "Shorter, then."})
+        user, _ = wire.until("user_turn", turn=2)
+        assert user["text"] == "Shorter, then."
 
 
 def test_a_second_barge_in_during_the_same_pause_changes_nothing():

@@ -2,7 +2,9 @@ import json
 
 import pytest
 
-from app.voice.protocol import BargeIn, Hello, Playback, UserText, pack_audio, parse_client, unpack_audio
+from app.voice.protocol import (
+    USER_TEXT_MAX, BargeIn, Hello, Playback, TextTooLong, UserText, pack_audio, parse_client, unpack_audio,
+)
 
 
 def test_hello_defaults():
@@ -47,7 +49,23 @@ def test_audio_header_round_trips_and_wraps_turn_numbers():
 
 
 def test_a_bad_message_error_never_repeats_the_input():
-    story = "my private story " * 200  # over the 2,000-character limit
+    story = "my private story " * 400  # over the 6,000-character limit
     with pytest.raises(ValueError) as caught:
         parse_client(json.dumps({"type": "user_text", "text": story}))
     assert "private story" not in str(caught.value) and "string_too_long" in str(caught.value)
+
+
+def test_a_pasted_job_description_fits():
+    # Live session aff96a67 (2026-12-10): a pasted job description vanished at the old 2,000-character cap.
+    text = "x" * USER_TEXT_MAX
+    assert USER_TEXT_MAX >= 6000
+    assert parse_client(json.dumps({"type": "user_text", "text": text})) == UserText(type="user_text", text=text)
+
+
+def test_typed_text_over_the_cap_is_too_long_not_just_bad():
+    with pytest.raises(TextTooLong):
+        parse_client(json.dumps({"type": "user_text", "text": "x" * (USER_TEXT_MAX + 1)}))
+    assert issubclass(TextTooLong, ValueError)  # still a bad message everywhere else
+    with pytest.raises(ValueError) as other:
+        parse_client('{"type": "user_text", "text": "   "}')
+    assert not isinstance(other.value, TextTooLong)

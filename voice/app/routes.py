@@ -31,7 +31,7 @@ from app.turn import Spoken, run_turn
 from app.voice import clock
 from app.voice.identity import Identity, bearer_token, resolve_identity
 from app.voice.metrics import TurnTiming, log_turn
-from app.voice.protocol import Hello, mock_message, parse_client
+from app.voice.protocol import Hello, UserTextField, mock_message, parse_client
 from app.voice.session import REPLY_FAILED, VoiceSession
 
 logger = logging.getLogger(__name__)
@@ -105,7 +105,7 @@ async def voice_socket(ws: WebSocket) -> None:
 
 
 class TurnRequest(BaseModel):
-    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    text: UserTextField  # the socket's cap: a 422 for longer text, which the page reads as "too long"
     session_id: Annotated[str, StringConstraints(max_length=64)] | None = None
     mode: Literal["checkin", "mock"] = "checkin"
     tz: str = Field(default="UTC", max_length=64)

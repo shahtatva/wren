@@ -6,6 +6,7 @@ from starlette.testclient import TestClient
 
 from app.main import app
 from app.memory.live import NoMemory
+from app.voice.protocol import USER_TEXT_MAX
 from tests.voice_fakes import ORIGIN, FakeAuth, FakeChat, FlakyMemory, RecordingMemory, SavingMemory, make_runtime
 
 SIGNED_IN = UUID("0b8d1f4e-9c2a-4f6e-8a1d-3e5f7a9b1c2d")
@@ -203,3 +204,20 @@ def test_post_turn_without_age_confirmation_is_403():
 def test_post_turn_when_the_age_check_cant_answer_is_503():
     response, _ = post_signed_in(adult=psycopg.OperationalError("down"))
     assert response.status_code == 503 and response.json()["code"] == "age_check_failed"
+
+
+def test_post_turn_takes_a_pasted_job_description():
+    # Live session aff96a67 (2026-12-10): a pasted job description was refused at the old 2,000-character cap.
+    chat = FakeChat([["Got it."]])
+    app.state.runtime = make_runtime(chat)
+    try:
+        with TestClient(app, client=("127.0.0.1", 50000)) as client:
+            fits = client.post("/turn", json={"text": "x" * USER_TEXT_MAX}, headers={"origin": ORIGIN})
+            over = client.post("/turn", json={"text": "x" * (USER_TEXT_MAX + 1)}, headers={"origin": ORIGIN})
+        assert fits.status_code == 200 and chat.calls[0][-1]["content"] == "x" * USER_TEXT_MAX
+        # The page reads this shape to say the message is too long (web/lib/voice/client.ts).
+        assert over.status_code == 422
+        [problem] = over.json()["detail"]
+        assert problem["type"] == "string_too_long" and problem["loc"] == ["body", "text"]
+    finally:
+        app.state.runtime = None

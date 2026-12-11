@@ -36,9 +36,21 @@ class Hello(BaseModel):
         return tz
 
 
+# The most a typed message can hold, on the socket and on POST /turn. A long pasted job description fits.
+# It rides in the last six lines of Wren's context: 6,000 characters is about 1,500 tokens on top of a
+# turn's usual 2K, which stays under Groq's free 8K tokens a minute at two turns a minute (see chat.py).
+# web/lib/voice/protocol.ts holds the same number.
+USER_TEXT_MAX = 6000
+UserTextField = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=USER_TEXT_MAX)]
+
+
+class TextTooLong(ValueError):
+    """A typed message over USER_TEXT_MAX: the page is told, instead of the message vanishing."""
+
+
 class UserText(BaseModel):
     type: Literal["user_text"]
-    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    text: UserTextField
 
 
 class Mic(BaseModel):
@@ -80,11 +92,12 @@ def parse_client(raw: str) -> ClientMessage:
         raise ValueError(f"bad client message: {e}") from None
     except ValidationError as e:
         # Name the field and the problem, never the input: that can be a user's private words.
+        errors = e.errors(include_input=False, include_url=False)
         problems = "; ".join(
-            f"{'.'.join(str(part) for part in error['loc']) or 'message'}: {error['type']}"
-            for error in e.errors(include_input=False, include_url=False)
+            f"{'.'.join(str(part) for part in error['loc']) or 'message'}: {error['type']}" for error in errors
         )
-        raise ValueError(f"bad client message: {problems}") from None
+        too_long = any(error["type"] == "string_too_long" and error["loc"] == ("user_text", "text") for error in errors)
+        raise (TextTooLong if too_long else ValueError)(f"bad client message: {problems}") from None
 
 
 def mock_message(mock: Mock | None) -> dict:

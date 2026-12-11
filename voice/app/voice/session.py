@@ -48,7 +48,9 @@ from app.voice.bargein import is_echo, is_interruption, real_words
 from app.voice.endpoint import Commit, EndOfTurn
 from app.voice.events import SpeechStarted, SttEvent, Transcript, UtteranceEnd
 from app.voice.metrics import TurnTiming, log_turn
-from app.voice.protocol import BargeIn, End, Hello, Mic, Playback, UserText, mock_message, pack_audio, parse_client
+from app.voice.protocol import (
+    USER_TEXT_MAX, BargeIn, End, Hello, Mic, Playback, TextTooLong, UserText, mock_message, pack_audio, parse_client,
+)
 from app.voice.stt import Stt
 from app.voice.timeline import AudioTimeline
 from app.voice.vad import BYTES_PER_MS, ROOM_TRUST_FRAMES, ClearVoice, EnergyVad, RoomTalk, rms
@@ -62,6 +64,8 @@ STT_RETRY_S = (1, 2, 5, 10, 30)
 PREFIX_GRACE_S = 0.5
 REPLY_FAILED = "I lost my train of thought. Could you say that again?"
 SESSION_OVER = "That's our time for this session. Start a new one whenever you're ready."
+# A typed message over the cap. The page keeps what was typed (web/lib/voice/client.ts NOTICES.tooLong says the same).
+TOO_LONG = f"That's more than I can take in one message. Trim it to {USER_TEXT_MAX:,} characters and send it again."
 SESSION_OVER_CLOSE = 4410  # the session cap's close code: the page doesn't reconnect after it
 
 
@@ -600,6 +604,10 @@ class VoiceSession:
                 continue
             try:
                 msg = parse_client(message["text"])
+            except TextTooLong as e:
+                logger.info("ignoring a bad client message: %s", e)
+                await self._send({"type": "error", "code": "too_long", "message": TOO_LONG})
+                continue
             except ValueError as e:
                 logger.info("ignoring a bad client message: %s", e)
                 continue
