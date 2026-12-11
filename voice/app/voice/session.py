@@ -20,6 +20,9 @@ session stays "thinking", and the owner going on cancels it with nothing shown. 
 that's slower than the gate goes out as soon as it's ready. Typed turns, the opening and a
 crisis never wait.
 
+"Stop listening", said or typed as the whole message, is caught here, not by the model (controls.py):
+the mic goes off, the page is told, and Wren says one fixed line. Only a tap turns it back on.
+
 In a mock interview, run_turn says who speaks each segment. A segment spoken in role
 reaches the page with "role": "interviewer", and a "mock" message goes out before each
 line that hands over the floor. A reply that changes speaker saves as one turn per
@@ -50,7 +53,7 @@ from app.conversation import Conversation, reply_runs
 from app.memory.live import NoMemory, adopt, save_turns
 from app.mock import Mock, step_out_reason
 from app.runtime import Runtime
-from app.turn import run_turn
+from app.turn import Spoken, run_turn
 from app.voice import clock
 from app.voice.bargein import is_echo, is_interruption, real_words
 from app.voice.controls import wants_mute
@@ -75,6 +78,8 @@ PREFIX_GRACE_S = 0.5
 # own: it covers Nova-3's lag of about a second, and nothing else re-arms it if the sound was a cough.
 PREFIX_RESUME_S = 1.5
 REPLY_FAILED = "I lost my train of thought. Could you say that again?"
+# What Wren says when the owner asks it to stop listening, in a mock too: a control breaks role (wren-voice).
+MUTED_LINE = "Okay, I've stopped listening. Tap Unmute to talk again, or type to me."
 SESSION_OVER = "That's our time for this session. Start a new one whenever you're ready."
 # A typed message over the cap. The page keeps what was typed (web/lib/voice/client.ts NOTICES.tooLong says the same).
 TOO_LONG = f"That's more than I can take in one message. Trim it to {USER_TEXT_MAX:,} characters and send it again."
@@ -115,6 +120,7 @@ class Reply:
     releasing: bool = False  # the outbox is going out now
     outbox: list[dict | bytes] = field(default_factory=list)  # what the reply sent before the gate opened
     ready_at: float | None = None  # when the first of the reply itself (not the user's turn) was ready
+    fixed: str | None = None  # a line Wren says as it is, with no model call (MUTED_LINE)
 
     @property
     def shown(self) -> bool:
@@ -277,10 +283,7 @@ class VoiceSession:
             # The page already showed the switch's words, and POST /turn or a reconnect may be using that
             # floor without having saved a turn yet, so a closing socket undoes no switch.
             await self._finish(reply, "interrupted", undo=False)
-        if self._prefix and self.convo is not None:  # the owner's words, shown on the page, never answered
-            mock = self.convo.mock
-            theirs = mock.id if mock is not None and mock.on else None  # the interviewer's floor, as in _save_turn
-            self._persist([self.convo.add("user", self._take_prefix()[0], mock=theirs).record()])
+        self._save_prefix()  # the owner's words, shown on the page, never answered
         for task in list(self._tasks):
             task.cancel()
         stt, self.stt = self.stt, None
@@ -378,8 +381,9 @@ class VoiceSession:
 
     def _think_hold(self, text: str) -> float:
         """The think hold for these words, with any part of the turn already said: none for a crisis or a
-        request to stop listening, longer when the words sound unfinished, and longer in a mock. It reads the mode on every call,
-        so it follows the interviewer on and off the floor, and a reconnect that lands mid-mock."""
+        request to stop listening, longer when the words sound unfinished, and longer in a mock. It reads
+        the mode on every call, so it follows the interviewer on and off the floor, and a reconnect that
+        lands mid-mock."""
         text = f"{self._prefix} {text}".strip()
         if self._skips_gate(text):
             return 0.0
@@ -431,6 +435,8 @@ class VoiceSession:
                 self._prefix_deadline = now + PREFIX_GRACE_S
 
     async def _on_stt(self, event: SttEvent) -> None:
+        if not self.mic_on:  # muted: words Deepgram is still finishing from before are dropped too
+            return
         now = clock.now()
         if isinstance(event, SpeechStarted):
             self._last_speech = now
@@ -483,6 +489,9 @@ class VoiceSession:
         return taken
 
     async def _commit(self, commit: Commit) -> None:
+        if wants_mute(commit.text):
+            await self._mute_on_request(commit.text, "voice", speech_end=self.timeline.arrival_of(commit.speech_end))
+            return
         reply = self.reply
         if reply is not None and not reply.finished and self.state == "thinking":
             # Wren hasn't said a word of it: the owner went on, so their words join the turn (never _interrupt).
@@ -495,6 +504,7 @@ class VoiceSession:
 
     async def _start_reply(
         self, user_text: str | None, kind: str, speech_end: float | None, pauses: list[int] | None = None,
+        fixed: str | None = None,
     ) -> None:
         if self.reply is not None and not self.reply.finished:
             await self._interrupt(self.reply)
@@ -506,7 +516,7 @@ class VoiceSession:
             turn=self._turn, mode=self.convo.turn_mode, input=kind, speech_end=speech_end, committed=now,
             pauses_ms=list(pauses or []),
         )
-        reply = Reply(self._turn, user_text, timing, mock_before=self.convo.mock)
+        reply = Reply(self._turn, user_text, timing, mock_before=self.convo.mock, fixed=fixed)
         if kind == "voice" and user_text is not None and not self._skips_gate(user_text):
             mode = self.convo.turn_mode
             timing.unfinished = sounds_unfinished(user_text, mock=mode == "mock")
@@ -532,10 +542,14 @@ class VoiceSession:
         try:
             async with self.convo.lock:
                 reply.mock_before, reply.timing.mode = self.convo.mock, self.convo.turn_mode
-                async for spoken in run_turn(
-                    self.convo, reply.user_text, retrieve=self._retrieve, chat=self.rt.chat,
-                    timing=reply.timing, tuning=self.rt.tuning,
-                ):
+                if reply.fixed is not None:
+                    lines = self._say(reply.fixed)
+                else:
+                    lines = run_turn(
+                        self.convo, reply.user_text, retrieve=self._retrieve, chat=self.rt.chat,
+                        timing=reply.timing, tuning=self.rt.tuning,
+                    )
+                async for spoken in lines:
                     if spoken.switch:  # run_turn handed over the floor in this same step: this is its mock
                         reply.switched_to, reply.turns_at_switch = self.convo.mock, len(self.convo.turns)
                         await self._reply_send(reply, mock_message(reply.switched_to))
@@ -556,6 +570,11 @@ class VoiceSession:
         except Exception as e:
             logger.exception("reply failed: %s", e)
             await self._finish(reply, "failed", first={"type": "error", "code": "reply_failed", "message": REPLY_FAILED})
+
+    @staticmethod
+    async def _say(line: str):
+        """A fixed line, in Wren's own voice."""
+        yield Spoken(line)
 
     async def _speak(self, reply: Reply, seg: Segment) -> None:
         if self._speaks:
@@ -720,7 +739,8 @@ class VoiceSession:
         before = reply.mock_before
         records = []
         if reply.user_text is not None:  # their words belong to the mock if the interviewer had the floor
-            theirs = before.id if before is not None and before.on else None
+            # A control (asking Wren to stop listening) is said to Wren, not the interviewer: it isn't an answer.
+            theirs = before.id if before is not None and before.on and reply.fixed is None else None
             records.append(self.convo.add("user", reply.user_text, mock=theirs).record())
         runs = reply_runs((words, seg.mock) for seg, words in heard)
         cut = " ".join(words for _, words in heard) != reply.full_text()
@@ -769,6 +789,9 @@ class VoiceSession:
                 return
 
     async def _on_user_text(self, text: str) -> None:
+        if wants_mute(text):
+            await self._mute_on_request(text, "text", speech_end=None)
+            return
         reply = self.reply
         if reply is not None and not reply.finished:
             if self.state == "thinking":
@@ -779,6 +802,26 @@ class VoiceSession:
         prefix, _, pauses = self._take_prefix()
         text = f"{prefix} {text}".strip()
         await self._start_reply(text, "text", speech_end=None, pauses=pauses)
+
+    def _save_prefix(self) -> None:
+        """Save words of the owner's still waiting for the rest of their turn, as their turn, unanswered."""
+        if self._prefix and self.convo is not None:
+            mock = self.convo.mock
+            theirs = mock.id if mock is not None and mock.on else None  # the interviewer's floor, as in _save_turn
+            self._persist([self.convo.add("user", self._take_prefix()[0], mock=theirs).record()])
+
+    async def _mute_on_request(self, text: str, kind: str, speech_end: float | None) -> None:
+        """The owner asked Wren to stop listening (design section 8): stop any reply, turn the mic off and
+        drop what it was holding, tell the page, then say so in one fixed line, with no model call. The mock,
+        if one is on, stays where it is. Only the owner's tap turns the mic back on."""
+        if self.reply is not None and not self.reply.finished:
+            await self._interrupt(self.reply)
+        self.mic_on = False
+        self.endpoint.clear()
+        self._save_prefix()
+        await self._send({"type": "mic", "on": False, "reason": "asked"})
+        await self._start_reply(text, kind, speech_end=speech_end, fixed=MUTED_LINE)
+        self.reply.timing.switch = "mute"
 
     async def _on_playback(self, msg: Playback) -> None:
         reply = self.reply
@@ -859,7 +902,9 @@ class VoiceSession:
             logger.warning("turn %s: the browser never reported the end of playback; finishing it", reply.no)
             await self._finish(reply, "complete")
         if self.stt is not None:
-            if self.state == "listening" and (not self.mic_on or now - self._last_speech >= tuning.idle_s):
+            if self.state == "listening" and not self.mic_on:
+                await self._close_stt("muted")  # the page says Muted: no notice about pausing
+            elif self.state == "listening" and now - self._last_speech >= tuning.idle_s:
                 await self._close_stt("idle")
             elif now - self._last_audio >= tuning.keepalive_s and now - self._last_keepalive >= tuning.keepalive_s:
                 self._last_keepalive = now

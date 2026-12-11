@@ -20,7 +20,7 @@ from app.memory.types import Profile
 from app.voice import clock
 from app.voice.events import SpeechStarted, Transcript
 from app.voice.protocol import USER_TEXT_MAX, Hello
-from app.voice.session import VoiceSession
+from app.voice.session import MUTED_LINE, VoiceSession
 from tests.voice_fakes import (
     FAST,
     ORIGIN,
@@ -670,6 +670,118 @@ def test_stop_listening_gets_no_think_hold_and_no_gate():
         send_silence(ws, stt, 1.0)
         stt.emit(Transcript("Stop listening.", True, False, 0.1, 0.9, from_finalize=True))
         wire.until("user_turn", turn=2, timeout=0.5)
+    finally:
+        session.__exit__(None, None, None)
+
+
+def reconnecting_session(chat, **runtime):
+    """A speaking_session whose speech-to-text can connect again, as after a mute: `connections` holds each one."""
+    connections: list[FakeStt] = []
+
+    async def connect():
+        connections.append(FakeStt())
+        return connections[-1]
+
+    rt = make_runtime(chat, stt_factory=connect, **runtime)
+    session = voice_session(rt)
+    ws, wire, ready = session.__enter__()
+    play(ws, wire, turn=1)
+    return session, ws, wire, ready, connections, rt
+
+
+def say(ws, stt, text):
+    send_silence(ws, stt, 1.0)
+    stt.emit(final(text, 0.1, 0.9))
+
+
+def test_spoken_stop_listening_mutes():
+    chat = FakeChat([OPENING, ["never asked"]])
+    session, ws, wire, ready, connections, rt = reconnecting_session(chat)
+    try:
+        say(ws, connections[0], "Stop listening.")
+        mic, before = wire.until("mic")
+        assert mic == {"type": "mic", "on": False, "reason": "asked"}
+        assert not [m for m in before if m["type"] == "user_turn"]
+        user, _ = wire.until("user_turn", turn=2)
+        assert user["text"] == "Stop listening."
+        segment, _ = wire.until("segment", turn=2)
+        assert segment["text"] == MUTED_LINE and "role" not in segment
+        assert len(chat.calls) == 1  # the opening's: no model call for the mute
+        ws.send_json({"type": "playback", "turn": 2, "seg": 0, "event": "start"})
+        ws.send_json({"type": "playback", "turn": 2, "seg": 0, "event": "end"})
+        metrics, _ = wire.until("metrics", turn=2, outcome="complete")
+        assert metrics["switch"] == "mute"
+        off, _ = wire.until("voice", timeout=2)
+        assert off == {"type": "voice", "available": False, "reason": "muted"}
+        for _ in range(15):  # they talk, muted
+            ws.send_bytes(LOUD)
+        connections[0].emit(final("hello there", 1.0, 1.4))  # late words from before the mute: dropped
+        assert not [m for m in wire.quiet(0.5) if m["type"] == "user_turn"]
+        convo = rt.registry.get(ready["session_id"])
+        assert [(t.speaker, t.text) for t in convo.turns[-2:]] == [("user", "Stop listening."), ("wren", MUTED_LINE)]
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_typed_stop_listening_mid_reply_mutes():
+    chat = FakeChat([OPENING, ["Okay so here is the thing. ", "And more."]], hang_after={1: 1})
+    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    try:
+        ws.send_json({"type": "user_text", "text": "Tell me"})
+        wire.until("segment_end", turn=2, seg=0)
+        ws.send_json({"type": "user_text", "text": "stop listening"})
+        _, seen = wire.until("segment", turn=3)
+        kinds = [(m["type"], m.get("turn")) for m in seen if m["type"] in ("interrupt", "mic", "segment")]
+        assert kinds == [("interrupt", 2), ("mic", None), ("segment", 3)]
+        assert seen[-1]["text"] == MUTED_LINE
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_stop_listening_in_a_mock_keeps_the_mock():
+    chat = FakeChat([OPENING, ["[mock: Sprout]"], ["Walk me through your background."], ["Okay. ", "Why Sprout?"]])
+    session, ws, wire, ready, connections, rt = reconnecting_session(chat)
+    try:
+        ws.send_json({"type": "user_text", "text": "Can we practice for Sprout?"})
+        play(ws, wire, turn=2)
+        say(ws, connections[0], "Stop listening.")
+        segments = play(ws, wire, turn=3)
+        assert [(s["text"], s.get("role")) for s in segments] == [(MUTED_LINE, None)]  # Wren's line, not the interviewer's
+        convo = rt.registry.get(ready["session_id"])
+        assert convo.mock.on is True
+        assert convo.turns[-2].mock is None  # a control, not an answer: the interviewer never sees it
+        ws.send_json({"type": "mic", "on": True})
+        ws.send_json({"type": "user_text", "text": "I studied information management."})
+        segments = play(ws, wire, turn=4)
+        assert [s.get("role") for s in segments] == ["interviewer", "interviewer"]
+        assert "Stop listening." not in [m["content"] for m in chat.calls[3]]
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_a_question_about_muting_goes_to_the_model():
+    chat = FakeChat([OPENING, ["You can tap Mute, or say stop listening."]])
+    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    try:
+        say(ws, stt, "Why can't I mute you?")
+        _, seen = wire.until("reply_end", turn=2)
+        assert len(chat.calls) == 2 and not [m for m in seen if m["type"] == "mic"]
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_unmute_by_tap_reconnects_hearing():
+    chat = FakeChat([OPENING, ["Got it."]])
+    session, ws, wire, ready, connections, rt = reconnecting_session(chat)
+    try:
+        say(ws, connections[0], "Stop listening.")
+        play(ws, wire, turn=2)
+        wire.until("voice", available=False, reason="muted", timeout=2)
+        ws.send_json({"type": "mic", "on": True})
+        wire.until("voice", available=True, timeout=2)
+        say(ws, connections[-1], "My screen moved to Monday.")
+        user, _ = wire.until("user_turn", turn=3)
+        assert user["text"] == "My screen moved to Monday." and len(connections) == 2
     finally:
         session.__exit__(None, None, None)
 
