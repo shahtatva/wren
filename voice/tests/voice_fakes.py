@@ -29,8 +29,12 @@ from app.voice.tuning import Tuning
 
 USER = UUID("6f1c2c1e-3d1a-4a52-9a43-0b7f2a1f9e10")
 ORIGIN = "http://localhost:3000"
+# No think holds and no speaking gates, so a turn's reply goes out as soon as it's ready: tests that use the
+# holds or the gates set them themselves.
 FAST = Tuning(
-    confirm_window_s=0.3, hello_timeout_s=0.5, idle_s=60.0, hold_checkin_s=0.0, playback_grace_s=0.5, save_retry_s=0.0,
+    confirm_window_s=0.3, hello_timeout_s=0.5, idle_s=60.0, playback_grace_s=0.5, save_retry_s=0.0,
+    think_checkin_s=0.0, think_checkin_unfinished_s=0.0, think_mock_s=0.0, think_mock_unfinished_s=0.0,
+    speak_checkin_s=0.0, speak_checkin_unfinished_s=0.0, speak_mock_s=0.0, speak_mock_unfinished_s=0.0,
 )
 SEGMENT_BYTES = 4800  # one fake TTS chunk: 2400 samples, 100 ms at 24 kHz
 

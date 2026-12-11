@@ -77,10 +77,16 @@ def test_an_empty_dev_user_id_beats_the_env_file(voice_env, tmp_path):
     assert config.load_voice_settings().dev_user_id == UUID("6f1c2c1e-3d1a-4a52-9a43-0b7f2a1f9e10")
 
 
-def test_hold_is_longer_in_mocks():
+def test_tuning_holds_and_gates():
     tuning = Tuning()
-    assert tuning.hold_s("checkin") == 0.0
-    assert tuning.hold_s("mock") == 0.7
+    assert tuning.think_hold_s("checkin", False) == 0.0
+    assert tuning.think_hold_s("checkin", True) == 0.8
+    assert tuning.think_hold_s("mock", False) == 0.6
+    assert tuning.think_hold_s("mock", True) == 1.2
+    assert tuning.speak_after_s("checkin", False) == 0.8
+    assert tuning.speak_after_s("checkin", True) == 2.0
+    assert tuning.speak_after_s("mock", False) == 2.0
+    assert tuning.speak_after_s("mock", True) == 3.0
     assert tuning.endpointing_ms == 300
 
 

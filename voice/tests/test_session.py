@@ -364,6 +364,18 @@ def test_a_final_that_arrives_after_speech_resumed_does_not_split_the_turn():
         session.__exit__(None, None, None)
 
 
+def test_a_crisis_line_gets_no_think_hold():
+    holds = {"think_checkin_s": 5.0, "think_checkin_unfinished_s": 5.0, "think_mock_s": 5.0, "think_mock_unfinished_s": 5.0}
+    chat = FakeChat([OPENING, ["I'm here with you."]])
+    session, ws, wire, ready, stt, rt = speaking_session(chat, tuning=replace(FAST, **holds))
+    try:
+        send_silence(ws, stt, 1.0)
+        stt.emit(Transcript("I want to die and", True, False, 0.1, 0.9, from_finalize=True))  # sounds unfinished
+        wire.until("user_turn", turn=2, timeout=0.5)
+    finally:
+        session.__exit__(None, None, None)
+
+
 def test_a_merged_turn_records_the_pause_it_absorbed():
     chat = FakeChat([OPENING, ["never said"], ["Monday it is."]], hang_before={1})
     session, ws, wire, ready, stt, rt = speaking_session(chat)
@@ -976,7 +988,7 @@ def test_a_second_barge_in_during_the_same_pause_changes_nothing():
 def test_a_mock_hands_off_and_the_hold_follows_the_interviewer():
     memory = RecordingMemory()
     chat = FakeChat([OPENING, ["[mock: Sprout]"], ["Walk me through your background."], ["Okay. ", "Why Sprout?"]])
-    session, ws, wire, ready, stt, rt = speaking_session(chat, memory=memory, tuning=replace(FAST, hold_mock_s=0.4))
+    session, ws, wire, ready, stt, rt = speaking_session(chat, memory=memory, tuning=replace(FAST, think_mock_s=0.4))
     try:
         ws.send_json({"type": "user_text", "text": "Can we practice for Sprout?"})
         mock, _ = wire.until("mock")

@@ -45,7 +45,7 @@ from app.runtime import Runtime
 from app.turn import run_turn
 from app.voice import clock
 from app.voice.bargein import is_echo, is_interruption, real_words
-from app.voice.endpoint import Commit, EndOfTurn
+from app.voice.endpoint import Commit, EndOfTurn, sounds_unfinished
 from app.voice.events import SpeechStarted, SttEvent, Transcript, UtteranceEnd
 from app.voice.metrics import TurnTiming, log_turn
 from app.voice.protocol import (
@@ -133,7 +133,7 @@ class VoiceSession:
     def __init__(self, ws: WebSocket, runtime: Runtime, user_id: UUID, hello: Hello):
         self.ws, self.rt, self.user_id, self.hello = ws, runtime, user_id, hello
         tuning = runtime.tuning
-        self.endpoint = EndOfTurn(tuning.hold_s(hello.mode), tuning.utterance_end_wait_s)
+        self.endpoint = EndOfTurn(self._think_hold, tuning.utterance_end_wait_s)
         self.vad = EnergyVad(tuning.vad_silence_ms)
         # Other people talking nearby mustn't stop Wren (docs/superpowers/specs/2026-11-06-room-noise-design.md):
         # how loud the room's talkers get, and when the owner's own voice was last heard over them.
@@ -225,7 +225,6 @@ class VoiceSession:
                 has_row=self.memory.status == "on",
             )
             self.rt.registry.put(self.convo)
-        self.endpoint.hold_s = self.rt.tuning.hold_s(self.convo.turn_mode)  # a reconnect can land mid-mock
         self.room = self.convo.room  # a reconnect mustn't forget what the room sounds like
         resumed = bool(self.convo.turns)
         await self._connect_stt()
@@ -346,6 +345,20 @@ class VoiceSession:
         """The owner is normally quiet now: Wren is speaking, or preparing its opening."""
         reply = self.reply
         return self.state == "speaking" or (self.state == "thinking" and reply is not None and reply.user_text is None)
+
+    @property
+    def _turn_mode(self) -> str:
+        return self.convo.turn_mode if self.convo is not None else self.hello.mode
+
+    def _think_hold(self, text: str) -> float:
+        """The think hold for these words, with any part of the turn already said: none for a crisis,
+        longer when the words sound unfinished, and longer in a mock. It reads the mode on every call,
+        so it follows the interviewer on and off the floor, and a reconnect that lands mid-mock."""
+        text = f"{self._prefix} {text}".strip()
+        if step_out_reason(text) == "crisis":
+            return 0.0
+        mode = self._turn_mode
+        return self.rt.tuning.think_hold_s(mode, sounds_unfinished(text, mock=mode == "mock"))
 
     def _heard_you(self, now: float) -> bool:
         """The owner's own voice was heard recently enough to be behind words arriving now."""
@@ -568,7 +581,6 @@ class VoiceSession:
             timing.switch = f"{timing.switch}:undone"  # the turn log shows it was tried, not that it happened
         if outcome != "continued":
             self._save_turn(reply, heard)
-        self.endpoint.hold_s = self.rt.tuning.hold_s(self.convo.turn_mode)
         if outcome in ("complete", "interrupted") and reply.segments:
             self._recent_wren = reply.full_text()
             self._recent_wren_until = clock.now() + self.rt.tuning.echo_tail_s
