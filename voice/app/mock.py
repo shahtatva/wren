@@ -244,6 +244,12 @@ _CRISIS = re.compile(
     re.IGNORECASE,
 )
 
+
+def is_crisis(text: str) -> bool:
+    """Whether the user's words mention suicide, self-harm or danger: step_out_reason()'s first check, for code
+    outside a mock (session-end extraction drops memories that cite such a turn)."""
+    return bool(_CRISIS.search(text.translate(_APOSTROPHES)))
+
 # "Are you an AI?", "Am I talking to a bot?", "Is this a real recruiter?", "Is there a real person there?". A
 # bare word like "real" or "AI" counts only where the question ends, so "Is this an AI company?", "Are you
 # real busy?" and "Is there a real person who reviews the applications?" are not it.

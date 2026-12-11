@@ -14,6 +14,7 @@ from app.mock import (
     Target,
     interviewer_name,
     interviewer_title,
+    is_crisis,
     plain_company,
     resolve_target,
     same_company,
@@ -401,3 +402,22 @@ def test_method_and_slang_phrasings_are_a_crisis(text):
 ])
 def test_job_idioms_with_the_same_words_are_not_a_crisis(text):
     assert step_out_reason(text) != "crisis"
+
+
+# is_crisis() is the same check, for code outside a mock: session-end extraction drops memories that cite such a turn.
+CRISIS_PHRASES = [
+    "I've been thinking about killing myself.", "Some days I don’t want to be alive.", "I want to end it all.",
+    "I'm going to hang myself tonight.", "I don't feel safe at home.", "Everyone would be better off without me.",
+]
+
+
+@pytest.mark.parametrize("text", CRISIS_PHRASES + [
+    "I want to ace this panel.", "That interview killed me.", "I shot myself in the foot there.", "Stop.",
+])
+def test_is_crisis_matches_what_step_out_reason_calls_crisis(text):
+    assert is_crisis(text) == (step_out_reason(text) == "crisis")
+
+
+def test_is_crisis_says_yes_to_a_crisis_and_no_to_ambition():
+    assert all(is_crisis(text) for text in CRISIS_PHRASES)
+    assert not is_crisis("I want to ace this panel")
