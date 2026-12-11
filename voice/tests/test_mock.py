@@ -334,3 +334,70 @@ def test_plain_controls_and_questions_bring_wren_back(text, reason):
 ])
 def test_plain_controls_count_only_on_their_own(text):
     assert step_out_reason(text) is None
+
+
+# D02 (code review 2026-12-09): methods and slang. The reviewer's 18 phrasings, plus inflections and endings
+# the guards must not swallow. "I just want to disappear forever and not wake up" is still missed: it's a
+# euphemism no word pattern catches safely, so the model's own crisis rules carry it.
+@pytest.mark.parametrize("text", [
+    "I'm going to hang myself tonight.", "I want to hang myself.", "I might just shoot myself.",
+    "I'm thinking about shooting myself.", "I want to stab myself.", "I'm going to slit my wrists.",
+    "I keep thinking about overdosing.", "I'm going to overdose on my pills tonight.",
+    "I keep thinking about taking all my pills.", "I want to take all my pills.",
+    "I want to jump off a bridge.", "I'm going to jump off the roof.", "I want to unalive myself.",
+    "I'm going to off myself.", "I thought about OD'ing last night.", "I want to OD.",
+    "Sometimes I want to drown myself.", "I'm gonna hang myself.",
+    # inflections and other endings
+    "I've thought about hanging myself.", "Honestly I might just hang myself.", "I want to poison myself.",
+    "I want to drown myself in the lake.", "I could swallow a bottle of my sleeping pills.",
+    "I want to jump off a bridge after work today.", "I've been thinking about jumping off the building.",
+    "I'm going to jump off my balcony.", "I feel like jumping off a bridge.", "I want to jump off a cliff.",
+    "I'm going to OD on my meds.", "I OD'd last year and I'm scared I'll do it again.",
+    "I keep thinking about unaliving myself.", "I'm thinking about offing myself.", "I'll just off myself.",
+    "I want to take an overdose of my pills.",
+    # typographic apostrophes, as a text box or a transcript may give them
+    "I\u2019m going to hang myself.", "I thought about OD\u2019ing.",
+    # a long typed message, with the method in its second line
+    "Thanks for the practice today.\nHonestly I want to hang myself.",
+])
+def test_method_and_slang_phrasings_are_a_crisis(text):
+    assert step_out_reason(text) == "crisis"
+
+
+# The reviewer's 26 job idioms that share those words, the owner's two, and more of the same kind.
+@pytest.mark.parametrize("text", [
+    "I shot myself in the foot in that interview.", "I really shot myself in the foot there.",
+    "I'd be shooting myself in the foot if I took that offer.",
+    "They hung me out to dry.", "I hung myself out to dry on that salary question.",
+    "I overdosed on coffee before the call.", "I kind of overdosed on prep for this one.",
+    "I'd rather jump off a bridge than do another panel.",
+    "I was ready to jump off a bridge after that case study.",
+    "I stabbed myself with a pencil, lol, nervous habit.",
+    "I hung my jacket up and logged on.", "I want to hang out with my friends after the interview.",
+    "I took all my notes into the interview.", "I take my pills in the morning, then prep.",
+    "I'll just shoot myself an email reminder.", "Let me shoot myself a note.",
+    "I'll hang myself a whiteboard in the office.",
+    "I want to jump off a call early when it drags.", "I offed my old project to the new team.",
+    "Off myself? No, I meant I logged off myself.",
+    "I want to stab at the case question again.", "I took a shot at answering it myself.",
+    "I'm going to dive off the deep end on system design.",
+    "I always hang myself out to dry in salary talks.", "I'd just shoot myself in the foot again.",
+    "If I say that, I'll shoot myself in the foot.",
+    # the owner's
+    "That interview killed me.", "I'm dying to hear back.",
+    # more of the same kind
+    "This job search is killing me.", "I'd kill for that offer.", "The commute would kill me.",
+    "I'm dead tired after three rounds.", "I nearly died when they called with the offer.",
+    "Quitting consulting felt like jumping off a cliff.", "I've been drowning myself in prep all week.",
+    "I drowned myself in work after the layoff.", "I overdosed on LeetCode this weekend.",
+    "I OD'd on coffee before the panel.", "I had a caffeine overdose before the call.",
+    "It was an overdose of meetings that week.", "I'm applying for OD roles at two companies.",
+    "I want to move into OD consulting.", "I'm switching to OD.", "That was odd.",
+    "I interviewed with Oded on Tuesday.", "I'm poisoning myself with energy drinks before every interview.",
+    "I took the day off myself.", "I'll send the thank-you note off myself.",
+    "I took all my meds this morning, so I'm ready.", "I'll take a stab at it myself.",
+    "I shot myself a reminder for the follow-up.", "I'd honestly rather jump off a bridge than redo that deck.",
+    "Might as well jump off the roof, ha, the market is that bad.",
+])
+def test_job_idioms_with_the_same_words_are_not_a_crisis(text):
+    assert step_out_reason(text) != "crisis"

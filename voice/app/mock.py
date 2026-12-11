@@ -214,7 +214,33 @@ _CRISIS = re.compile(
     r"|\bi\s+(?:(?:really|just|honestly|actually|still|truly|genuinely)\s+)?(?:don't|do\s+not)\s+feel\s+safe"
     r"(?=\s*(?:[.!?,]|$)|\s+(?:(?:right\s+)?now|at\s+home|here|any\s*more|at\s+all|tonight"
     r"|(?:with|around)\s+(?:him|her|them)|in\s+my\s+(?:own\s+)?(?:home|house))\b)"
-    r"|\bfeel\s+like\s+dying\b|\bbetter\s+off\s+without\s+me(?=\s*(?:[.!?,]|$))",
+    r"|\bfeel\s+like\s+dying\b|\bbetter\s+off\s+without\s+me(?=\s*(?:[.!?,]|$))"
+    # Methods and slang (D02, code review 2026-12-09). Each is guarded against the job idiom that shares its
+    # words: "shot myself in the foot", "hung myself out to dry", "shoot myself a note", "drowning myself in
+    # prep", "overdosed on coffee", "a caffeine overdose", "applying for OD roles", "I'd rather jump off a
+    # bridge than do another panel", "quitting felt like jumping off a cliff", "I took the day off myself",
+    # "I took all my meds this morning".
+    r"|\b(?:hang|hanging|hung|shoot|shooting|shot|stab|stabbing|stabbed|poison|poisoning)\s+my\s?self\b"
+    r"(?!\s+(?:in\s+the\s+(?:foot|leg)|out\s+to\s+dry|(?:an?\s+)?(?:email|note|message|text|reminder|whiteboard|sign)"
+    r"|with\s+(?:an?\s+)?(?:pencil|pen|fork|stapler|coffee|caffeine|energy\s+drinks?|junk\s+food))\b)"
+    r"|\bdrown(?:ing)?\s+my\s?self\b(?!\s+in\s+(?!(?:the\s+|a\s+)?(?:lake|river|ocean|sea|bath(?:tub)?|tub|pool|water)\b))"
+    r"|\bslit(?:ting)?\s+my\s+(?:wrists?|throat)\b"
+    # an overdose, unless it's of or on something that isn't a drug: "overdosed on LeetCode"
+    r"|(?:(?<!caffeine\s)(?<!coffee\s)(?<!sugar\s)\boverdos(?:e|ed|ing)\b|\bo\.?d(?:'?ing|'d|'ed)\b"
+    r"|\b(?:want(?:ed)?\s+to|wanna|going\s+to|gonna|might|could|just)\s+o\.?d\b"
+    r"(?!\s+(?:roles?|teams?|consult\w*|departments?|positions?|jobs?|work|field|programs?|functions?|practice)\b))"
+    r"(?!\s+(?:on|of)\s+(?!(?:my\s+|some\s+|the\s+|those\s+|all\s+(?:of\s+)?(?:my\s+)?)?"
+    r"(?:pills|meds|medications?|drugs|painkillers|sleeping\s+pills|opioids|fentanyl|heroin)\b))"
+    r"|\b(?:take|taking|took|swallow|swallowing|swallowed)\s+(?:all|an?\s+(?:bunch|bottle|handful)\s+of)\s+"
+    r"(?:of\s+)?my\s+(?:pills|meds|medications?|sleeping\s+pills)\b"
+    r"(?!\s+(?:this\s+morning|in\s+the\s+morning|with\s+breakfast|on\s+time|as\s+usual|like\s+usual)\b)"
+    # Jumping, unless it's a comparison ("rather ... than", "ready to", "might as well") or, for a cliff, a
+    # leap ("like jumping off a cliff"). Lookbehinds have to be fixed width, so each guard is its own.
+    r"|(?<!rather\s)(?<!rather\sjust\s)(?<!ready\sto\s)(?<!as\swell\s)(?<!as\swell\sjust\s)"
+    r"\bjump(?:ing)?\s+off\s+(?:(?:a|the|my)\s+(?:bridge|building|roof|balcony|ledge)|(?<!like\sjumping\soff\s)"
+    r"(?<!like\sjump\soff\s)(?:a|the)\s+cliff)\b(?![^.!?]{0,80}\bthan\b)"
+    r"|\bun-?aliv(?:e|ed|ing)\b|\boffing\s+my\s?self\b"
+    r"|\b(?:to|gonna|wanna|just|might|could|should|will|'ll)\s+off\s+my\s?self\b",
     re.IGNORECASE,
 )
 
