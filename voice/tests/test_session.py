@@ -347,6 +347,23 @@ def test_resumed_speech_while_thinking_merges_before_any_words_arrive():
         session.__exit__(None, None, None)
 
 
+def test_a_final_that_arrives_after_speech_resumed_does_not_split_the_turn():
+    chat = FakeChat([OPENING, ["Thursday it is."]])
+    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    try:
+        send_silence(ws, stt, 1.0)
+        send_audio(ws, stt, LOUD, 0.1)  # the silence detector hears them talking again
+        stt.emit(final("I have a screening scheduled for", 0.1, 0.9))  # a final for the pause before it
+        assert not [m for m in wire.quiet(0.3) if m["type"] == "user_turn"]
+        send_silence(ws, stt, 0.4)
+        stt.emit(final("Thursday.", 1.0, 1.4))
+        user, seen = wire.until("user_turn")
+        assert user == {"type": "user_turn", "turn": 2, "text": "I have a screening scheduled for Thursday."}
+        assert not [m for m in wire.quiet(0.3) if m["type"] == "user_turn"]
+    finally:
+        session.__exit__(None, None, None)
+
+
 def test_a_merged_turn_records_the_pause_it_absorbed():
     chat = FakeChat([OPENING, ["never said"], ["Monday it is."]], hang_before={1})
     session, ws, wire, ready, stt, rt = speaking_session(chat)

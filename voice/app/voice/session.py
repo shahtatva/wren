@@ -133,7 +133,7 @@ class VoiceSession:
     def __init__(self, ws: WebSocket, runtime: Runtime, user_id: UUID, hello: Hello):
         self.ws, self.rt, self.user_id, self.hello = ws, runtime, user_id, hello
         tuning = runtime.tuning
-        self.endpoint = EndOfTurn(tuning.hold_s(hello.mode))
+        self.endpoint = EndOfTurn(tuning.hold_s(hello.mode), tuning.utterance_end_wait_s)
         self.vad = EnergyVad(tuning.vad_silence_ms)
         # Other people talking nearby mustn't stop Wren (docs/superpowers/specs/2026-11-06-room-noise-design.md):
         # how loud the room's talkers get, and when the owner's own voice was last heard over them.
@@ -392,7 +392,7 @@ class VoiceSession:
             self._last_speech = now
             return
         if isinstance(event, UtteranceEnd):
-            if commit := self.endpoint.on_utterance_end(event, now):
+            if commit := self.endpoint.on_utterance_end(event, now, speaking=self.vad.speaking):
                 await self._commit(commit)
             return
         assert isinstance(event, Transcript)
@@ -418,7 +418,9 @@ class VoiceSession:
                     logger.info("ignored words while Wren prepared a reply: not the owner's voice")
                     return  # the room's talkers, not the owner going on
                 await self._continue(reply)
-        commit = self.endpoint.on_transcript(event, now)
+        # Only these two commit points wait for the silence detector's quiet. Resumed voice while a reply is
+        # being prepared still merges through _continue (in _on_audio and above), whatever it hears.
+        commit = self.endpoint.on_transcript(event, now, speaking=self.vad.speaking)
         if commit is not None:
             await self._commit(commit)
         elif text:

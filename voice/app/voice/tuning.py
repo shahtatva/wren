@@ -8,6 +8,8 @@ class Tuning:
     vad_silence_ms: int = 300  # quiet after speech before the session sends Finalize
     endpointing_ms: int = 300  # Nova-3's own pause detection; measured too slow to rely on (see vad.py)
     utterance_end_ms: int = 1000  # Nova-3 backstop gap; 1000 is Deepgram's minimum
+    # The most an UtteranceEnd waits while the silence detector still hears speech: a noisy room may never go quiet
+    utterance_end_wait_s: float = 1.0
     hold_checkin_s: float = 0.0  # extra wait after speech_final before a turn commits
     hold_mock_s: float = 0.7  # mocks are patient: people pause to think mid-answer
     confirm_window_s: float = 1.2  # how long a paused barge-in waits for real words

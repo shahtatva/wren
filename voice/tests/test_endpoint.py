@@ -101,3 +101,46 @@ def test_clear_drops_everything():
     policy.on_transcript(final("half a thought", 1.0, speech_final=True), now=1.1)
     policy.clear()
     assert policy.poll(now=5.0) is None and policy.caption() == "" and not policy.has_words()
+
+
+def flushed(text: str, end: float) -> Transcript:
+    """A final that Finalize produced."""
+    return Transcript(text, is_final=True, speech_final=False, start=max(0.0, end - 1.0), end=end, from_finalize=True)
+
+
+def test_a_candidate_end_waits_while_the_user_is_speaking_again():
+    policy = EndOfTurn(hold_s=0.0)
+    assert policy.on_transcript(flushed("scheduled for", 6.2), now=6.3, speaking=True) is None
+    assert policy.has_words()
+    commit = policy.on_transcript(flushed("Thursday.", 7.1), now=7.4, speaking=False)
+    assert commit == Commit(text="scheduled for Thursday.", speech_end=7.1)
+
+
+def test_utterance_end_waits_while_the_user_is_still_speaking():
+    policy = EndOfTurn(hold_s=0.0)
+    assert policy.on_transcript(final("I have a recruiter screening with", 3.7), now=3.8) is None
+    assert policy.on_utterance_end(UtteranceEnd(last_word_end=3.7), now=4.8, speaking=True) is None
+    assert policy.poll(now=5.5) is None
+
+
+def test_utterance_end_commits_after_the_wait_if_speech_never_stops():
+    policy = EndOfTurn(hold_s=0.0, utterance_end_wait_s=1.0)
+    policy.on_transcript(final("I have a recruiter screening with", 3.7), now=3.8)
+    assert policy.on_utterance_end(UtteranceEnd(last_word_end=3.7), now=4.8, speaking=True) is None
+    assert policy.poll(now=5.81) == Commit(text="I have a recruiter screening with", speech_end=3.7)
+
+
+def test_new_words_cancel_an_utterance_end_wait():
+    policy = EndOfTurn(hold_s=0.0, utterance_end_wait_s=1.0)
+    policy.on_transcript(final("I have a recruiter screening with", 3.7), now=3.8)
+    policy.on_utterance_end(UtteranceEnd(last_word_end=3.7), now=4.8, speaking=True)
+    assert policy.on_transcript(interim("Dolan", 4.6), now=5.0) is None
+    assert policy.poll(now=6.0) is None
+    assert policy.has_words()
+
+
+def test_a_final_held_while_the_user_is_speaking_commits_after_the_wait_if_no_words_follow():
+    policy = EndOfTurn(hold_s=0.0, utterance_end_wait_s=1.0)
+    assert policy.on_transcript(flushed("I have a screening scheduled for", 6.2), now=6.3, speaking=True) is None
+    assert policy.poll(now=7.2) is None
+    assert policy.poll(now=7.31) == Commit(text="I have a screening scheduled for", speech_end=6.2)
