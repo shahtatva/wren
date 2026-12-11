@@ -406,3 +406,36 @@ def test_a_pause_waits_between_turns_but_not_before_the_first(monkeypatch):
     scenario = Scenario("two", "checkin", lambda: Conversation("s", USER, "checkin", "UTC"), ("One.", "Two."))
     asyncio.run(run_scenario(scenario, FakeChat([["Hi."], ["Hi."]]), Tuning(), pause_s=6.0))
     assert slept == [6.0]
+
+
+# ---------- extract_sessions: a hand-run sweep ----------
+
+from app.memory.session_end import ExtractionJob  # noqa: E402
+from app.memory.store import WaitingSession  # noqa: E402
+from app.tools import extract_sessions  # noqa: E402
+from tests.test_session_end import SID, STARTED, FakeModels, FakeStore, saved  # noqa: E402
+from tests.voice_fakes import FAST  # noqa: E402
+
+
+def _job_waiting_on_one_session():
+    store, models = FakeStore(saved()), FakeModels()
+    store.waiting_list = [WaitingSession(SID, USER, STARTED)]
+    return ExtractionJob(store, models, FAST), store, models
+
+
+def test_dry_run_lists_waiting_sessions_without_model_calls(capsys):
+    job, store, models = _job_waiting_on_one_session()
+    assert extract_sessions.main(["--dry-run"], job=job) == 0
+    out = capsys.readouterr().out
+    assert str(SID) in out and STARTED.isoformat() in out and "3 turns" in out
+    assert "1 waiting" in out
+    assert models.extract_calls == [] and store.writes == []
+
+
+def test_a_run_prints_the_counts(capsys):
+    job, store, models = _job_waiting_on_one_session()
+    assert extract_sessions.main([], job=job) == 0
+    out = capsys.readouterr().out
+    assert "extracted=1" in out and "refused=0" in out and "failed=0" in out and "set_aside=0" in out
+    assert "paused=False" in out
+    assert len(store.writes) == 1

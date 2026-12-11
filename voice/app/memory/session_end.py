@@ -181,6 +181,15 @@ class ExtractionJob:
             pass
         self._woken.clear()
 
+    def waiting(self) -> list[tuple[WaitingSession, int]]:
+        """What the database scan would queue now, each with its turn count. Reads only, and calls no model."""
+        quiet_before = self._utcnow() - timedelta(seconds=self._tuning.extract_after_s)
+        found = []
+        for waiting in self._store.waiting(quiet_before):
+            saved = self._store.load(waiting.id, waiting.user_id)
+            found.append((waiting, len(saved.transcript) if saved else 0))
+        return found
+
     async def run_once(self, registry: ConversationRegistry) -> SweepCounts:
         tuning, now = self._tuning, self._clock()
         for convo in registry.take_over(now, tuning.extract_after_s, tuning.memory_off_evict_s):
