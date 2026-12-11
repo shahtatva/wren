@@ -4,7 +4,7 @@ It reads only what extraction kept: story, feedback and episode memories, and th
 transcript, so it can't repeat something extraction left out, and never vibe memories, which the opener must
 not use. It runs on GEMINI_SUMMARY_MODEL (a Flash Lite model), or on Flash when that's empty, so extraction
 keeps Flash's 20 requests a day. A failed, empty or overlong answer leaves the summary empty, and the opener
-then falls through to its other leads.
+then falls through to its other leads. A rate limit is raised, not retried, so the job can pause.
 """
 
 import logging
@@ -13,7 +13,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from app.config import Settings
-from app.memory.llm import generate_json
+from app.memory.llm import generate_json, is_rate_limited
 from app.memory.types import ExtractedMemory, PipelineItem
 
 logger = logging.getLogger(__name__)
@@ -54,6 +54,8 @@ def summarize(memories: list[ExtractedMemory], pipeline: list[PipelineItem], set
         try:
             text = " ".join(generate_json(prompt, _Summary, settings, model=model).summary.split())
         except Exception as e:
+            if is_rate_limited(e):
+                raise  # not a failure: the job pauses and extracts this session later, summary and all
             logger.warning("session summary failed (attempt %d): %s", attempt, type(e).__name__)
             continue
         if text and len(text) <= MAX_SUMMARY_CHARS:

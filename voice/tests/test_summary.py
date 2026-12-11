@@ -76,3 +76,14 @@ def test_summarize_rejects_empty_and_overlong_answers(monkeypatch, answer):
 def test_summarize_trims_its_answer(monkeypatch):
     fake_model(monkeypatch, [f"  {SENTENCE}\n"])
     assert summarize([STORY], [], SETTINGS) == SENTENCE
+
+
+def test_a_rate_limit_is_raised_at_once_not_retried(monkeypatch):
+    # The job pauses on it and extracts the session later. A None here would save the session with no summary for good.
+    from google.genai import errors
+
+    limited = errors.ClientError(429, {"error": {"code": 429, "message": "quota", "status": "RESOURCE_EXHAUSTED"}})
+    calls = fake_model(monkeypatch, [limited, SENTENCE])
+    with pytest.raises(errors.ClientError):
+        summarize([STORY], [], SETTINGS)
+    assert len(calls) == 1
