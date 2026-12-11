@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { parseServerMessage, reconnects, unpackAudio } from "../lib/voice/protocol.ts";
+import { MESSAGE_MAX, parseServerMessage, reconnects, unpackAudio } from "../lib/voice/protocol.ts";
 
 test("unpackAudio reads the header", () => {
   const buf = new ArrayBuffer(8);
@@ -31,4 +32,13 @@ test("only a refusal or the session cap stops the page from reconnecting", () =>
   assert.equal(reconnects(4410), false); // the session is over
   assert.equal(reconnects(1006), true); // the connection dropped
   assert.equal(reconnects(1000), true);
+});
+
+test("a typed message has the voice server's cap", () => {
+  // The page checks a draft against MESSAGE_MAX before sending, so it must match the server's USER_TEXT_MAX.
+  const server = readFileSync(new URL("../../voice/app/voice/protocol.py", import.meta.url), "utf8");
+  const cap = /^USER_TEXT_MAX = (\d+)$/m.exec(server);
+  assert.ok(cap, "voice/app/voice/protocol.py names USER_TEXT_MAX");
+  assert.equal(MESSAGE_MAX, Number(cap[1]));
+  assert.ok(MESSAGE_MAX >= 6000, "a long pasted job description fits");
 });

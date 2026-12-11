@@ -61,6 +61,10 @@ export type ServerMessage =
   | ({ type: "metrics" } & TurnMetrics)
   | { type: "error"; code: string; message: string };
 
+/** The most a typed message can hold: voice/app/voice/protocol.py's USER_TEXT_MAX, which a test keeps equal.
+ * Enough for a long pasted job description. */
+export const MESSAGE_MAX = 6000;
+
 // Close codes the voice server uses. After any other close, the page reconnects. 4503 is a
 // refusal for now (the age or token check couldn't answer): the page keeps its message and retries.
 export const CLOSE_CODES = { badHello: 4400, unauthorized: 4401, sessionOver: 4410, unavailable: 4503 } as const;

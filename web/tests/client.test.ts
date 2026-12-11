@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { afterEach, mock, test } from "node:test";
 
 import { Auth } from "../lib/auth.ts";
-import { VoiceClient, type ClientEvent } from "../lib/voice/client.ts";
+import { NOTICES, VoiceClient, type ClientEvent } from "../lib/voice/client.ts";
+import { MESSAGE_MAX } from "../lib/voice/protocol.ts";
 import type { Mic, MicFrame } from "../lib/voice/mic.ts";
 import { Player, type PlayerEvent } from "../lib/voice/player.ts";
 
@@ -503,4 +504,44 @@ test("leaving while Wren's speaker is still being made opens no session, and let
   assert.equal(FakeSocket.made.length, 0, "no socket, so no session and no opener from a page that's gone");
   assert.equal(micStarted, false, "the mic is never asked for");
   assert.deepEqual(player.calls, ["close"]);
+});
+
+// Live session aff96a67 (2026-12-10): a pasted job description vanished. The page now hears why, and gets the text back.
+test("text the server finds too long comes back to the page with its notice", async () => {
+  fakeTimers(["setTimeout"]);
+  const message = "That's more than I can take in one message. Trim it to 6,000 characters and send it again.";
+  const { client, socket, events } = await startedClient();
+  await client.sendText("a pasted job description");
+  socket.receive({ type: "error", code: "too_long", message });
+  assert.deepEqual(events.filter((event) => event.type === "notice").at(-1), { type: "notice", text: message });
+  assert.deepEqual(events.filter((event) => event.type === "unsent"), [{ type: "unsent", text: "a pasted job description" }]);
+  mock.timers.tick(30_000);
+  assert.equal(socket.readyState, FakeSocket.OPEN, "the session goes on");
+  assert.ok(!events.some((event) => event.type === "ended" || event.type === "refused"));
+});
+
+test("too long over POST /turn says so, gives the text back and takes its line away", async () => {
+  fakeTimers(["setTimeout"]); // the dropped socket's reconnect never fires
+  const detail = [{ type: "string_too_long", loc: ["body", "text"], msg: "String should have at most 6000 characters" }];
+  const { client, socket, events } = await startedClient({ fetch: async () => json(422, { detail }) });
+  socket.drop(1006); // the socket is down, so typed text goes over POST /turn
+  await client.sendText("a pasted job description");
+  assert.deepEqual(events.filter((event) => event.type === "notice").at(-1), { type: "notice", text: NOTICES.tooLong });
+  assert.deepEqual(events.filter((event) => event.type === "unsent"), [{ type: "unsent", text: "a pasted job description" }]);
+  const user = events.find((event) => event.type === "user");
+  assert.ok(user && user.type === "user");
+  assert.ok(
+    events.some((event) => event.type === "drop" && event.turn === user.turn && event.epoch === user.epoch),
+    "the line that never reached Wren leaves the transcript",
+  );
+});
+
+test("text over the cap never leaves the page", async () => {
+  const { client, socket, events, fetches } = await startedClient();
+  await client.sendText("x".repeat(MESSAGE_MAX + 1));
+  await settle();
+  assert.deepEqual(socket.messages().filter((message) => message.type === "user_text"), [], "nothing goes over the socket");
+  assert.deepEqual(fetches, []);
+  assert.deepEqual(events.filter((event) => event.type === "notice").at(-1), { type: "notice", text: NOTICES.tooLong });
+  assert.equal(events.filter((event) => event.type === "unsent").length, 1);
 });

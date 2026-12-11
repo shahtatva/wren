@@ -6,7 +6,8 @@ import {
 } from "react";
 import { auth } from "@/lib/auth";
 import { birdView } from "@/lib/bird-state";
-import { VoiceClient, type ClientEvent, type VoiceStatus } from "@/lib/voice/client";
+import { draftCheck } from "@/lib/draft";
+import { NOTICES, VoiceClient, type ClientEvent, type VoiceStatus } from "@/lib/voice/client";
 import type { TurnMetrics } from "@/lib/voice/protocol";
 import { DebugPanel } from "./debug-panel";
 import { STEP_OUT_TEXT, TAPPED, stepOutAfter, type PendingStepOut } from "@/lib/step-out";
@@ -151,6 +152,10 @@ export function Talk() {
       case "metrics":
         setTimings((prev) => addTiming(prev, `${event.epoch}:${event.metrics.turn}`, event.metrics));
         break;
+      case "unsent":
+        // It never reached Wren (too long): put it back, unless they've started typing something else.
+        setDraft((current) => current || event.text);
+        break;
       case "refused":
         if (event.code === "age_unconfirmed") setNotice(null); // the age step says it
         go({ type: "refused", code: event.code });
@@ -201,6 +206,10 @@ export function Talk() {
     event.preventDefault();
     const text = draft.trim();
     if (!text) return;
+    if (draftCheck(text).tooLong) {
+      setNotice(NOTICES.tooLong); // the draft stays, so they can trim it
+      return;
+    }
     setDraft("");
     await say(text);
   };
@@ -259,6 +268,7 @@ export function Talk() {
   }
 
   const view = birdView({ status, micOn, hearing, mock: mock.on });
+  const { count, tooLong } = draftCheck(draft);
 
   return (
     <main className="mx-auto flex h-dvh w-full max-w-[40rem] flex-col px-5">
@@ -294,12 +304,19 @@ export function Talk() {
             onChange={(event) => setDraft(event.target.value)}
             placeholder="Or type here"
             autoComplete="off"
+            aria-describedby={count ? "message-count" : undefined}
+            aria-invalid={tooLong || undefined}
             className={FIELD}
           />
           <button type="submit" className={PRIMARY}>
             Send
           </button>
         </form>
+        {count ? (
+          <p id="message-count" className={`pt-1 text-right text-[13px] ${tooLong ? "text-brick" : "text-ink-soft"}`}>
+            {count}
+          </p>
+        ) : null}
         {AI_NOTE}
       </footer>
 

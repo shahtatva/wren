@@ -11,7 +11,8 @@ import { startMic, type Mic, type MicFrame } from "./mic.ts";
 import { Player, type PlayerEvent, type Route } from "./player.ts";
 import { VOICE_SERVER_URL } from "../voice-server.ts";
 import {
-  CLOSE_CODES, parseServerMessage, reconnects, roleOf, unpackAudio, type Outcome, type Role, type ServerMessage, type TurnMetrics,
+  CLOSE_CODES, MESSAGE_MAX, parseServerMessage, reconnects, roleOf, unpackAudio, type Outcome, type Role, type ServerMessage,
+  type TurnMetrics,
 } from "./protocol.ts";
 import { Vad } from "./vad.ts";
 
@@ -47,6 +48,7 @@ export type ClientEvent =
   | { type: "metrics"; epoch: number; metrics: TurnMetrics }
   | { type: "notice"; text: string | null }
   | { type: "refused"; code: RefusalCode } // show sign-in or the age step
+  | { type: "unsent"; text: string } // typed text that never reached Wren (too long): the page gives it back
   | { type: "ended" }; // this client is done: the next tap or message needs a new one
 
 // What Wren says when something breaks: what happened, and what to do next (wren-voice skill).
@@ -59,9 +61,24 @@ export const NOTICES = {
   unreachable: "I can't reach the voice server right now. Try again in a moment.",
   signInRetrying: "I can't reach sign-in right now. I'll keep trying.",
   signInUnreachable: "I can't reach sign-in right now. Try again in a minute.",
+  // The server's too_long error says the same (voice/app/voice/session.py TOO_LONG).
+  tooLong: `That's more than I can take in one message. Trim it to ${MESSAGE_MAX.toLocaleString("en-US")} characters and send it again.`,
 };
 
 const RECONNECT_MS = [1000, 2000, 5000, 10000, 20000];
+
+/** Whether POST /turn's 422 says the text was over the cap (FastAPI's validation detail). */
+async function tooLong(response: Response): Promise<boolean> {
+  try {
+    const { detail } = (await response.json()) as { detail?: { type?: unknown; loc?: unknown }[] };
+    return (
+      Array.isArray(detail) &&
+      detail.some((problem) => problem.type === "string_too_long" && Array.isArray(problem.loc) && problem.loc.at(-1) === "text")
+    );
+  } catch {
+    return false;
+  }
+}
 
 /** The page's "mock" event. The socket and POST /turn's NDJSON send the same fields. */
 function mockEvent(m: Extract<ServerMessage, { type: "mock" }>): ClientEvent {
@@ -98,6 +115,7 @@ export class VoiceClient {
   private pausedTurn: number | null = null; // the turn this page paused, the only one a resume can be for
   private audioTurns = new Set<number>();
   private pendingText: string[] = [];
+  private lastText: string | null = null; // the last typed text sent on the socket, given back if it's refused
   private localTurn = 0; // POST /turn replies get negative turn numbers, never a server's
   private refusal: RefusalCode | null = null; // from the server's last error, acted on when the socket closes
   private openingPending = false; // a new session's opening hasn't been heard yet
@@ -182,8 +200,12 @@ export class VoiceClient {
 
   async sendText(text: string): Promise<void> {
     if (this.stopped) return; // a finished session takes no more turns; the page starts a new client
+    if (text.trim().length > MESSAGE_MAX) {
+      this.refuseText(text, NOTICES.tooLong);
+      return;
+    }
     if (this.ws?.readyState === WebSocket.OPEN && this.sessionId) {
-      this.send({ type: "user_text", text });
+      this.sendUserText(text);
     } else if (this.ws) {
       this.pendingText.push(text); // connecting: send once the session is ready
     } else {
@@ -292,7 +314,7 @@ export class VoiceClient {
         this.updateHearing();
         if (this.mic) this.notice(null);
         this.setStatus("listening");
-        for (const text of this.pendingText.splice(0)) this.send({ type: "user_text", text });
+        for (const text of this.pendingText.splice(0)) this.sendUserText(text);
         break;
       case "stt":
         this.emit({ type: "caption", text: m.text });
@@ -350,6 +372,10 @@ export class VoiceClient {
         this.emit({ type: "metrics", epoch, metrics: m });
         break;
       case "error":
+        if (m.code === "too_long") {
+          this.refuseText(this.lastText, m.message);
+          break;
+        }
         this.notice(m.message);
         if (REFUSAL_CODES.includes(m.code)) this.refusal = m.code as RefusalCode;
         if (ENDS_SESSION.includes(m.code)) this.end();
@@ -439,6 +465,11 @@ export class VoiceClient {
         body: JSON.stringify({ text, session_id: this.sessionId, mode: this.options.mode ?? "checkin", tz: this.tz }),
       });
       if (!response.ok && (await this.refusedTurn(response))) return;
+      if (response.status === 422 && (await tooLong(response))) {
+        this.emit({ type: "drop", epoch, turn }); // it never reached Wren, so its line goes
+        this.refuseText(text, NOTICES.tooLong);
+        return;
+      }
       if (!response.ok || !response.body) throw new Error(`POST /turn returned ${response.status}`);
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
       let buffered = "";
@@ -486,6 +517,17 @@ export class VoiceClient {
   }
 
   // --- helpers ---
+
+  private sendUserText(text: string): void {
+    this.lastText = text;
+    this.send({ type: "user_text", text });
+  }
+
+  /** Typed text that can't go to Wren: say why, and hand it back to the page so nothing typed is lost. */
+  private refuseText(text: string | null, notice: string): void {
+    this.notice(notice);
+    if (text !== null) this.emit({ type: "unsent", text });
+  }
 
   /** Throws when there is a sign-in but no token right now (see Options.getToken). */
   private async token(): Promise<string | null> {
