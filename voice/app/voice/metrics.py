@@ -10,7 +10,7 @@ milliseconds and UTC timestamps.
 import asyncio
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -58,6 +58,9 @@ class TurnTiming:
     # writer had saved a turn since. A crisis step-out is never undone, and a closing socket undoes nothing.
     switch: str | None = None
     held_ms: int | None = None  # an opening is held until it's whole: from its first whole sentence to when it's spoken
+    # For each earlier commit folded into this turn because the owner went on, how long they were quiet
+    # first: from their last word's arrival to their voice coming back. It's what the pause gates are tuned from.
+    pauses_ms: list[int] = field(default_factory=list)
 
     def ttfa_ms(self) -> int | None:
         return _ms(self.speech_end, self.first_audio_sent)
@@ -90,6 +93,7 @@ class TurnTiming:
             "completion_tokens": self.completion_tokens,
             "switch": self.switch,
             "held_ms": self.held_ms,
+            "pauses_ms": list(self.pauses_ms),
         }
 
 

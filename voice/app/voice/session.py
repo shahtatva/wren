@@ -148,6 +148,7 @@ class VoiceSession:
         self._prefix = ""  # a committed turn whose reply was cancelled because the user kept talking
         self._prefix_speech_end: float | None = None
         self._prefix_deadline: float | None = None
+        self._prefix_pauses: list[int] = []  # how long the owner paused before each part of the prefix went on
         self._paused_at = 0.0
         self._recent_wren = ""  # Wren's last reply, for the echo tail after it ends
         self._recent_wren_until = 0.0
@@ -423,20 +424,32 @@ class VoiceSession:
         elif text:
             await self._send({"type": "stt", "text": self.endpoint.caption(), "final": event.is_final})
 
+    def _take_prefix(self) -> tuple[str, float | None, list[int]]:
+        """The words of a cancelled reply still waiting for the rest of the turn, when its speech ended and
+        the pauses it absorbed. The prefix is cleared."""
+        taken = self._prefix, self._prefix_speech_end, self._prefix_pauses
+        self._prefix, self._prefix_speech_end, self._prefix_deadline, self._prefix_pauses = "", None, None, []
+        return taken
+
     async def _commit(self, commit: Commit) -> None:
-        text = f"{self._prefix} {commit.text}".strip()
-        self._prefix, self._prefix_speech_end, self._prefix_deadline = "", None, None
-        await self._start_reply(text, "voice", speech_end=self.timeline.arrival_of(commit.speech_end))
+        prefix, _, pauses = self._take_prefix()
+        text = f"{prefix} {commit.text}".strip()
+        await self._start_reply(text, "voice", speech_end=self.timeline.arrival_of(commit.speech_end), pauses=pauses)
 
     # --- replies ---
 
-    async def _start_reply(self, user_text: str | None, kind: str, speech_end: float | None) -> None:
+    async def _start_reply(
+        self, user_text: str | None, kind: str, speech_end: float | None, pauses: list[int] | None = None,
+    ) -> None:
         if self.reply is not None and not self.reply.finished:
             await self._interrupt(self.reply)
         self._turn = self._turn % 65535 + 1
         # Provisional: _generate reads the mode and the mock again under the conversation lock, since a
         # POST /turn on this session can move the floor first. Only a reply that never gets the lock keeps them.
-        timing = TurnTiming(turn=self._turn, mode=self.convo.turn_mode, input=kind, speech_end=speech_end, committed=clock.now())
+        timing = TurnTiming(
+            turn=self._turn, mode=self.convo.turn_mode, input=kind, speech_end=speech_end, committed=clock.now(),
+            pauses_ms=list(pauses or []),
+        )
         reply = Reply(self._turn, user_text, timing, mock_before=self.convo.mock)
         self.reply, self.state = reply, "thinking"
         if user_text is not None:
@@ -513,6 +526,9 @@ class VoiceSession:
         self._prefix = f"{self._prefix} {reply.user_text or ''}".strip()
         if self._prefix_speech_end is None:
             self._prefix_speech_end = reply.timing.speech_end
+        self._prefix_pauses.extend(reply.timing.pauses_ms)
+        if reply.timing.speech_end is not None:
+            self._prefix_pauses.append(round((clock.now() - reply.timing.speech_end) * 1000))
         await self._finish(reply, "continued")
 
     async def _finish(self, reply: Reply, outcome: str, *, first: dict | None = None, undo: bool = True) -> None:
@@ -630,9 +646,9 @@ class VoiceSession:
             else:
                 await self._interrupt(reply)
         self.endpoint.clear()
-        text = f"{self._prefix} {text}".strip()
-        self._prefix, self._prefix_speech_end, self._prefix_deadline = "", None, None
-        await self._start_reply(text, "text", speech_end=None)
+        prefix, _, pauses = self._take_prefix()
+        text = f"{prefix} {text}".strip()
+        await self._start_reply(text, "text", speech_end=None, pauses=pauses)
 
     async def _on_playback(self, msg: Playback) -> None:
         reply = self.reply
@@ -682,9 +698,8 @@ class VoiceSession:
         if self._prefix_deadline is not None and now >= self._prefix_deadline:
             self._prefix_deadline = None
             if self._prefix and not self.endpoint.has_words():  # it wasn't more words after all
-                text, speech_end = self._prefix, self._prefix_speech_end
-                self._prefix, self._prefix_speech_end = "", None
-                await self._start_reply(text, "voice", speech_end=speech_end)
+                text, speech_end, pauses = self._take_prefix()
+                await self._start_reply(text, "voice", speech_end=speech_end, pauses=pauses)
         reply = self.reply
         # Resume a pause only once the user has gone quiet: Deepgram's words lag the audio,
         # so someone still talking is still interrupting even before their words arrive. Only the

@@ -347,6 +347,23 @@ def test_resumed_speech_while_thinking_merges_before_any_words_arrive():
         session.__exit__(None, None, None)
 
 
+def test_a_merged_turn_records_the_pause_it_absorbed():
+    chat = FakeChat([OPENING, ["never said"], ["Monday it is."]], hang_before={1})
+    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    try:
+        send_silence(ws, stt, 1.0)
+        stt.emit(final("Can you help me tighten my", 0.1, 0.9))
+        wire.until("user_turn", turn=2)
+        for _ in range(15):  # they go on after a pause, before Deepgram's words for it arrive
+            ws.send_bytes(LOUD)
+        wire.until("reply_end", turn=2, outcome="continued")
+        stt.emit(final("tell me about yourself?", 1.0, 1.6))
+        metrics, _ = wire.until("metrics", turn=3)
+        assert len(metrics["pauses_ms"]) == 1 and metrics["pauses_ms"][0] >= 0
+    finally:
+        session.__exit__(None, None, None)
+
+
 def test_a_long_noise_while_thinking_recommits_the_first_part():
     chat = FakeChat([OPENING, ["never said"], ["Got it."]], hang_before={1})
     session, ws, wire, ready, stt, rt = speaking_session(chat)

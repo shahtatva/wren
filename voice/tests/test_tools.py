@@ -15,7 +15,7 @@ from app.tools.samples import (
     RAMBLE, SAMPLE_NOW, SCENARIOS, TZ, SampleReply, Scenario, check, maya, run_scenario,
 )
 from app.tools.samples import summarize as summarize_replies
-from app.tools.ttfa_report import load_records, percentile, summarize
+from app.tools.ttfa_report import load_records, pause_summary, percentile, summarize
 from app.turn import INTERVIEW_START
 from app.voice.tuning import Tuning
 from app.voice.vad import rms
@@ -42,6 +42,27 @@ def test_summary_groups_voice_turns_by_mode_and_skips_turns_without_audio():
     assert rows["checkin voice"]["turns"] == 2
     assert rows["checkin voice"]["ttfa_p50"] == 900 and rows["checkin voice"]["ttfa_p95"] == 1300
     assert rows["mock voice"]["endpoint_p50"] == 1050
+
+
+def test_pause_summary():
+    assert pause_summary([{"pauses_ms": [1000, 2000]}, {"pauses_ms": [3000]}, {}]) == {"count": 3, "p50": 2000, "p90": 3000}
+    assert pause_summary([{}]) == {"count": 0, "p50": None, "p90": None}
+
+
+def test_a_sessions_turn_records_come_from_wrens_saved_turns(monkeypatch, capsys):
+    from app.tools import ttfa_report
+
+    transcript = [
+        {"id": "s:t01", "speaker": "wren", "text": "Hi.", "metrics": {"mode": "checkin", "input": "opening", "ttfa_ms": None}},
+        {"id": "s:t02", "speaker": "user", "text": "So I was"},
+        {"id": "s:t03", "speaker": "wren", "text": "Go on.", "metrics": {
+            "mode": "mock", "input": "voice", "ttfa_ms": 2100, "pauses_ms": [1400, 1600]}},
+    ]
+    assert [r["input"] for r in ttfa_report.records_from_transcript(transcript)] == ["opening", "voice"]
+    monkeypatch.setattr(ttfa_report, "load_session", lambda session: ttfa_report.records_from_transcript(transcript))
+    assert ttfa_report.main(["--session", "aff96a67"]) == 0
+    out = capsys.readouterr().out
+    assert "Pauses before resuming: 2, p50 1400 ms, p90 1600 ms" in out and "mock voice" in out
 
 
 def test_load_records_reads_json_lines_and_skips_bad_ones(tmp_path):
