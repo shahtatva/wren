@@ -530,9 +530,9 @@ def voice_session(p, args) -> Report:
             return r
         hello = wire.sent_messages("hello")
         r.sections["session"] = [f"hello: {summarize(hello[0]) if hello else '-'}", f"ready: {summarize(ready)}"]
-        live = s.wait_for(lambda: page.get_by_role("button", name="Mute").count() == 1, 5)
+        live = s.wait_for(lambda: page.get_by_role("button", name="Mute", exact=True).count() == 2, 5)
         r.check("the page hears: speech-to-text is up and the mic is live", ready["voice"] and live,
-                f"ready.voice={ready['voice']}, mic button offers Mute: {bool(live)}")
+                f"ready.voice={ready['voice']}, Wren and the Mute button offer Mute: {bool(live)}")
 
         s.reply(1, "opening line", s.t0, "Start talking")
 

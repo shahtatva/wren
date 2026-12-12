@@ -3,11 +3,11 @@
 import { useCallback, useLayoutEffect, useRef, type Ref } from "react";
 import { Bird, Perch } from "@/lib/bird";
 import type { BirdView } from "@/lib/bird-state";
-import { FOCUS, QUIET } from "@/lib/ui";
+import { FOCUS, QUIET, QUIET_BASE } from "@/lib/ui";
 
-function MicGlyph({ off }: { off: boolean }) {
+function MicGlyph({ off, className = "size-9" }: { off: boolean; className?: string }) {
   return (
-    <svg viewBox="0 0 24 24" className="size-9" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
       <rect x="9" y="3" width="6" height="11" rx="3" />
       <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" strokeLinecap="round" />
       {off ? <path d="M4 4l16 16" strokeLinecap="round" /> : null}
@@ -20,7 +20,7 @@ function MicGlyph({ off }: { off: boolean }) {
  * takes Wren's place, so the interviewer gets no bird. The status line and the button's label are the
  * talk page's from before Perch; the hint repeats the label for sighted users, so screen readers skip it. */
 export function Stage({ view, mock, onTalk, levelRef }: { view: BirdView; mock: boolean; onTalk: () => void; levelRef: Ref<HTMLDivElement> }) {
-  const off = view.label === "Turn the mic on";
+  const off = view.label === "Unmute";
   // A mock swaps the bird for the mic button and back, which replaces the button. If the keyboard was on the
   // old one, the new one takes focus, so the next Space still reaches it. The old button's ref cleanup runs
   // while it's still on the page, before the new button's ref is set.
@@ -57,10 +57,31 @@ export function Stage({ view, mock, onTalk, levelRef }: { view: BirdView; mock: 
       <p id="voice-status" aria-live="polite" className="text-center font-[650]">
         {view.status}
       </p>
-      <p aria-hidden className="text-center text-sm text-ink-soft">
-        {view.hint}
-      </p>
+      {/* One row under the status: the hint before a session and while reconnecting, the Mute button during
+          one. It keeps its height, so the message box doesn't move when one replaces the other. */}
+      <div className="flex min-h-11 items-center justify-center">
+        {view.mute.shown ? (
+          <MuteButton label={view.mute.label} onClick={onTalk} />
+        ) : view.hint ? (
+          <p aria-hidden className="text-center text-sm text-ink-soft">
+            {view.hint}
+          </p>
+        ) : null}
+      </div>
     </div>
+  );
+}
+
+/** Mute beside Wren: quiet, so the bird stays the one bold thing on screen. Its visible label is its name.
+ * Muted, the glyph gets its slash and the label turns wren-colored, so the state reads at a glance. It does
+ * what a tap on Wren does, and stays in place, so focus stays on it after a toggle. */
+export function MuteButton({ label, onClick }: { label: "Mute" | "Unmute"; onClick: () => void }) {
+  const muted = label === "Unmute";
+  return (
+    <button type="button" onClick={onClick} className={`${QUIET_BASE} gap-1.5 ${muted ? "text-wren" : "text-ink-soft"}`}>
+      <MicGlyph off={muted} className="size-5" />
+      {label}
+    </button>
   );
 }
 
