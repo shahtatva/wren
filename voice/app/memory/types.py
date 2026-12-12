@@ -98,6 +98,7 @@ class MemoryRow:
     said_at: datetime
     created_at: datetime
     last_used_at: datetime | None
+    replaced: bool = False  # older versions lead to it through superseded_by: a merge, or a superseded fact
 
 
 @dataclass(frozen=True)

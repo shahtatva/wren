@@ -131,16 +131,17 @@ def test_a_merged_memory_keeps_the_latest_last_used_at_and_the_newest_session(db
     assert merged.last_used_at == NOV and merged.source_session == ids["s2"]
 
 
-def test_dropping_a_memory_drops_the_versions_it_replaced(db):
+def test_a_drop_of_a_memory_that_replaced_others_is_skipped(db):
+    # Deleting it would delete the versions it replaced too (or turn them current again), so it stays.
     conn, a, _ = db
     s = _session(conn, a, 8)
-    older = remember(conn, a, s, "The user drinks lattes.", axis(8), importance=1)
+    older = remember(conn, a, s, "The user drinks lattes.", axis(8), importance=4)
     minor = remember(conn, a, s, "The user drinks oat milk lattes.", axis(8), importance=1)
     conn.execute("update public.memories set superseded_by = %s where id = %s", (minor, older))
     with as_user(conn, a):
         counts = apply_compaction(conn, a, Plan(drops=(row_of(conn, a, minor),)), [], [])
-    assert counts.drops == 1
-    assert superseded_by(conn, minor) == "gone" and superseded_by(conn, older) == "gone"  # not current again
+    assert (counts.drops, counts.skipped) == (0, 1)
+    assert superseded_by(conn, minor) is None and superseded_by(conn, older) == minor
 
 
 def test_due_followups_marks_a_past_current_row_within_thirty_days_once(db):
@@ -202,3 +203,24 @@ def test_compaction_users_include_users_with_only_interviews(db):
     interview(conn, a, "Velloway Analytics", date(2026, 11, 10), time(14, 0))
     users = compaction_users(conn)
     assert a in users and b not in users
+
+
+def test_a_merge_of_minor_memories_from_before_tracking_is_never_dropped_later(db):
+    conn, a, _ = db
+    s1, s2 = _session(conn, a, 8), _session(conn, a, 12)
+    first = remember(conn, a, s1, "The user drinks lattes.", axis(0), kind="episode", importance=1)
+    second = remember(conn, a, s2, "The user drinks oat milk lattes.", axis(0, 0.1), kind="episode", importance=2)
+    conn.execute("update public.memories set created_at = %s where id = any(%s::uuid[])",
+                 (datetime(2026, 11, 1, tzinfo=UTC), [first, second]))  # before usage tracking shipped
+    tracked = datetime(2026, 12, 1, tzinfo=UTC)
+
+    def merge(prompt):
+        return Judgement(groups=[GroupJudgement(group="G1", merges=[MergeJudgement(members=["M1", "M2"], text="The user drinks oat milk lattes.")], supersedes=[])])
+
+    embed = lambda texts: [axis(0) for _ in texts]  # noqa: E731
+    compact_user(conn, a, now=NOV, judge=merge, embed=embed, apply=True, tracked_since=tracked, writing=lambda: as_user(conn, a))
+    merged = superseded_by(conn, first)
+    assert merged not in (None, "gone") and row_of(conn, a, merged).replaced
+    report, _ = compact_user(conn, a, now=datetime(2027, 1, 15, tzinfo=UTC), judge=merge, embed=embed, apply=True,
+                             tracked_since=tracked, writing=lambda: as_user(conn, a))
+    assert report.drops == 0 and superseded_by(conn, merged) is None and superseded_by(conn, first) == merged

@@ -198,9 +198,11 @@ def plan_actions(
 
 def droppable(memory: MemoryRow, now: datetime, tracked_since: datetime | None) -> bool:
     """A minor memory no reply ever used, said at least DROP_AFTER ago. Only one created after usage tracking shipped
-    (tracked_since; None means always tracked) can be known to be unused."""
+    (tracked_since; None means always tracked) can be known to be unused. Never one that replaced others: dropping it
+    deletes them too (else they'd turn current again), and they may be protected, or more important than it."""
     return (
         memory.importance <= DROP_MAX_IMPORTANCE
+        and not memory.replaced
         and memory.last_used_at is None
         and now - memory.said_at >= DROP_AFTER
         and (tracked_since is None or memory.created_at >= tracked_since)

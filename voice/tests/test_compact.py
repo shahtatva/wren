@@ -214,3 +214,11 @@ def test_the_prompt_is_the_same_whatever_the_ids(monkeypatch):
     first, second = run(["a1", "a2", "a3", "a4"]), run(["z4", "b3", "c2", "a1"])
     assert first == second
     assert first.index("12 percent") < first.index("15 percent") < first.index("Thursday") < first.index("Friday")
+
+
+def test_a_memory_that_replaced_others_is_never_dropped():
+    # Dropping it deletes the versions it replaced too: a merge's protected members, or an important fact a minor
+    # correction superseded. So only a memory that replaced nothing can be dropped.
+    now = DAY0 + DROP_AFTER
+    merged = MemoryRow("m", "episode", "The user likes oat milk lattes.", (), 1, (), "s0", DAY0, DAY0, None, replaced=True)
+    assert not droppable(merged, now, None)

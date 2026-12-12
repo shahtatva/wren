@@ -656,17 +656,18 @@ def compaction_users(conn: psycopg.Connection, *, schema: str = "public") -> lis
 
 def compaction_memories(conn: psycopg.Connection, user_id: UUID, kinds: Sequence[str], *, schema: str = "public") -> list[MemoryRow]:
     """The user's current memories of these kinds, oldest said first. said_at is the session's start, or when the
-    memory was saved if that session is gone."""
+    memory was saved if that session is gone. replaced says older versions lead to it (it's never dropped)."""
     query = sql.SQL(
         "select m.id::text, m.kind, m.text, m.entities, m.importance, m.source_turns, m.source_session::text,"
-        " coalesce(s.started_at, m.created_at) as said_at, m.created_at, m.last_used_at"
+        " coalesce(s.started_at, m.created_at) as said_at, m.created_at, m.last_used_at,"
+        " exists (select 1 from {memories} o where o.superseded_by = m.id) as replaced"
         " from {memories} m left join {sessions} s on s.id = m.source_session"
         " where m.user_id = %s and m.superseded_by is null and m.kind = any(%s)"
         " order by said_at, m.created_at, m.id"
     ).format(memories=sql.Identifier(schema, "memories"), sessions=sql.Identifier(schema, "sessions"))
     return [
-        MemoryRow(id, kind, text, tuple(entities), importance, tuple(turns), session, said, created, used)
-        for id, kind, text, entities, importance, turns, session, said, created, used
+        MemoryRow(id, kind, text, tuple(entities), importance, tuple(turns), session, said, created, used, replaced)
+        for id, kind, text, entities, importance, turns, session, said, created, used, replaced
         in conn.execute(query, (user_id, list(kinds))).fetchall()
     ]
 
@@ -768,7 +769,10 @@ def apply_compaction(
                 continue
             conn.execute(supersede, (UUID(new.id), [old.id], user_id))
             supersedes += 1
-        unused = sql.SQL("select last_used_at is null from {} where id = %s").format(memories)
+        unused = sql.SQL(
+            "select last_used_at is null and not exists (select 1 from {m} o where o.superseded_by = {m}.id)"
+            " from {m} where id = %s"
+        ).format(m=memories)
         for memory in plan.drops:
             if not unchanged([memory]) or not conn.execute(unused, (memory.id,)).fetchone()[0]:
                 skipped += 1
