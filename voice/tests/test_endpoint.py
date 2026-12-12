@@ -187,9 +187,43 @@ def test_sounds_finished(text):
 def test_a_short_mock_answer_counts_only_when_it_stops_where_more_is_needed():
     assert sounds_unfinished("So the", mock=True)
     assert sounds_unfinished("Well, I", mock=True)
-    assert not sounds_unfinished("Well, I", mock=False)
     assert not sounds_unfinished("Yes, I did.", mock=True)
     assert not sounds_unfinished("My manager and I led it.", mock=True)
+
+
+# The owner's phone check, session de0a6951 (2026-12-12): each of these was taken as a finished turn after
+# 0.8 s, and Wren spoke over the rest. Nova-3 ends every sentence it thinks is done with . ? or !: all 33
+# finished turns saved so far do, and none of the 6 cut-offs did.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Recently, during my interaction as a senior consultant with a small indie gaming studio, we",
+        "We basically",
+        "Can you",
+        "No. You",
+        "Well, I",
+        "I led the rollout",
+    ],
+)
+def test_words_without_closing_punctuation_sound_unfinished(text):
+    assert sounds_unfinished(text)
+    assert sounds_unfinished(text, mock=True)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I have a screen with dot ai.",
+        "It is for an implementation specialist role.",
+        "Okay. Sure.",
+        "Okay. Now can you listen to me?",
+        "please stop listening to me for a moment?",
+        "It went great!",
+        'He said "ship it."',
+    ],
+)
+def test_closing_punctuation_from_the_same_session_sounds_finished(text):
+    assert not sounds_unfinished(text)
 
 
 def test_an_unfinished_final_waits_the_think_hold():

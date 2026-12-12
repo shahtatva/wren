@@ -46,17 +46,21 @@ _SO_FINISHED = frozenset({"think", "hope", "guess", "believe", "suppose"})
 _SUBJECTS = frozenset({"i", "we", "they", "he", "she"})
 _MOCK_SHORT = 4  # words: in a mock, fewer than this is a false start, if it stops on a word that needs more
 _TRAILS_OFF = re.compile(r"(?:,|-|–|—|\.\.\.|…)\s*$")
+# Nova-3 (smart_format) closes a sentence it thinks is done with . ? or !, maybe inside a quote or bracket.
+_CLOSES = re.compile(r"[.?!][\"'”’)\]]*\s*$")
 _WORD = re.compile(r"[a-z0-9']+")  # "My screen is at 3." ends on the number
 
 
 def sounds_unfinished(text: str, *, mock: bool = False) -> bool:
-    """True when the words sound like the speaker hasn't finished: they end on a word that needs more after
-    it, or trail off with a comma, a dash or an ellipsis. In a mock, a very short answer that stops on its
-    subject counts too ("Well, I"), unless it's a step-out phrase."""
+    """True when the words sound like the speaker hasn't finished: Nova-3 didn't close them with . ? or !, they
+    trail off with a comma, a dash or an ellipsis, or they end on a word that needs more after it even with a
+    stop ("with."). In a mock, a very short answer that stops on its subject counts too ("Well, I."), unless
+    it's a step-out phrase. The missing stop is the strongest sign: on the owner's phone check (2026-12-12)
+    all 33 finished turns so far had one, and none of the 6 cut-offs ("…studio, we", "We basically")."""
     text = text.strip()
     if not text:
         return False
-    if _TRAILS_OFF.search(text):
+    if _TRAILS_OFF.search(text) or not _CLOSES.search(text):
         return True
     words = _WORD.findall(text.lower().replace("’", "'"))
     if not words:
