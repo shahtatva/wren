@@ -6,13 +6,13 @@ from datetime import date, datetime, time, timedelta, timezone
 
 import pytest
 
-from app.memory.compact import FOLLOWUP_WITHIN, KINDS, GroupJudgement, Judgement, Merge, MergeJudgement, Plan, Supersede, compact_user
+from app.memory.compact import KINDS, GroupJudgement, Judgement, Merge, MergeJudgement, Plan, Supersede, compact_user
+from app.memory.compact import followup_changes as followups
 from app.memory.store import (
     apply_compaction,
     as_user,
     compaction_memories,
     compaction_users,
-    due_followups,
     insert_memories,
     similar_pairs,
 )
@@ -144,7 +144,7 @@ def test_a_drop_of_a_memory_that_replaced_others_is_skipped(db):
     assert superseded_by(conn, minor) is None and superseded_by(conn, older) == minor
 
 
-def test_due_followups_marks_a_past_current_row_within_thirty_days_once(db):
+def test_followups_mark_a_past_current_row_within_thirty_days_once(db):
     conn, a, _ = db
     due = interview(conn, a, "Velloway Analytics", date(2026, 11, 10), time(14, 0))
     interview(conn, a, "Too Long Ago", date(2026, 10, 15), time(14, 0))
@@ -152,31 +152,52 @@ def test_due_followups_marks_a_past_current_row_within_thirty_days_once(db):
     interview(conn, a, "Asked Already", date(2026, 11, 12), None, followup="asked")
     replaced = interview(conn, a, "Velloway Analytics", date(2026, 11, 9), time(14, 0))
     conn.execute("update public.pipeline set superseded_by = %s where id = %s", (due, replaced))
-    assert due_followups(conn, a, NOV, FOLLOWUP_WITHIN) == [due]
+    assert followups(conn, a, NOV) == ([due], [])
     with as_user(conn, a):
         counts = apply_compaction(conn, a, Plan(), [], [due])
     assert counts.followups == 1
-    assert due_followups(conn, a, NOV, FOLLOWUP_WITHIN) == []
+    assert followups(conn, a, NOV) == ([], [])
 
 
-def test_due_followups_skips_a_row_a_later_memory_names(db):
+def test_followups_skip_a_row_a_later_memory_names_even_by_a_shorter_name(db):
     conn, a, _ = db
     row = interview(conn, a, "Sprout Social", date(2026, 10, 10), time(14, 0))
     before, after = _session(conn, a, 9), _session(conn, a, 12)
     remember(conn, a, before, "The user is prepping for Sprout.", axis(0), entities=("Sprout Social",))
     now = datetime(2026, 10, 20, 18, tzinfo=UTC)
-    assert due_followups(conn, a, now, FOLLOWUP_WITHIN) == [row]
-    remember(conn, a, after, "The Sprout screen went well.", axis(1), kind="episode", entities=("sprout social",))
-    assert due_followups(conn, a, now, FOLLOWUP_WITHIN) == []
+    assert followups(conn, a, now) == ([row], [])
+    remember(conn, a, after, "The Sprout screen went well.", axis(1), kind="episode", entities=("sprout",))
+    assert followups(conn, a, now) == ([], [])
 
 
-def test_due_followups_counts_a_row_with_no_time_as_the_end_of_its_day(db):
+def test_a_talk_later_the_same_day_counts_for_a_row_with_no_time(db):
+    conn, a, _ = db
+    interview(conn, a, "Quillbase", date(2026, 10, 10), None)  # a take-home due on the 10th
+    evening = _session(conn, a, 10)  # 6 pm on the 10th: "I submitted the Quillbase take-home"
+    remember(conn, a, evening, "The user submitted the Quillbase take-home.", axis(2), kind="episode", entities=("Quillbase",))
+    assert followups(conn, a, datetime(2026, 10, 20, 18, tzinfo=UTC)) == ([], [])
+
+
+def test_a_due_row_talked_about_since_is_settled_as_asked(db):
+    conn, a, _ = db
+    due = interview(conn, a, "Corvid Labs", date(2026, 10, 10), time(9, 0), followup="due")
+    now = datetime(2026, 10, 20, 18, tzinfo=UTC)
+    assert followups(conn, a, now) == ([], [])
+    remember(conn, a, _session(conn, a, 12), "Corvid Labs passed on the user.", axis(3), kind="episode", entities=("Corvid",))
+    assert followups(conn, a, now) == ([], [due])
+    with as_user(conn, a):
+        counts = apply_compaction(conn, a, Plan(), [], [], settled=[due])
+    assert counts.settled == 1
+    assert conn.execute("select followup from public.pipeline where id = %s", (due,)).fetchone()[0] == "asked"
+
+
+def test_followups_count_a_row_with_no_time_as_the_end_of_its_day(db):
     conn, a, _ = db
     conn.execute("insert into public.profiles (user_id, timezone) values (%s, 'Pacific/Auckland')", (a,))
     row = interview(conn, a, "Quillbase", date(2026, 11, 10), None)  # a take-home due on the 10th, Auckland time
     eleven_pm = datetime(2026, 11, 10, 10, 0, tzinfo=UTC)  # 11 pm on the 10th in Auckland (UTC+13)
-    assert due_followups(conn, a, eleven_pm, FOLLOWUP_WITHIN) == []
-    assert due_followups(conn, a, eleven_pm + timedelta(hours=1, minutes=30), FOLLOWUP_WITHIN) == [row]
+    assert followups(conn, a, eleven_pm) == ([], [])
+    assert followups(conn, a, eleven_pm + timedelta(hours=1, minutes=30)) == ([row], [])
 
 
 def test_compact_user_end_to_end_with_a_fake_judge(db):

@@ -686,34 +686,41 @@ def similar_pairs(
     return [(a, b) for a, b in conn.execute(query, (user_id, list(kinds), threshold)).fetchall()]
 
 
-def due_followups(
+def followup_candidates(
     conn: psycopg.Connection, user_id: UUID, now: datetime, within: timedelta, *, schema: str = "public"
-) -> list[str]:
-    """Current pipeline rows to mark as "how did it go?" follow-ups: never marked, their event passed within `within`
-    of now, and no current memory from a session that started after the event names the company. The event is its
-    date and time in the profile's zone (UTC with no profile). One with no time counts as the end of its day, as the
-    opener counts it."""
+) -> list[tuple[str, str, datetime, datetime, str | None]]:
+    """Current pipeline rows whose event has passed: unmarked ones within `within` of now, and every one marked due.
+    Each comes as (id, company, at, since, followup). at is when the event happened, its date and time in the
+    profile's zone (UTC with no profile), and one with no time counts as the end of its day, as the opener counts it.
+    since is when talk about it counts as news: the event's time, or the start of its day when it has no time (a
+    take-home handed in that evening)."""
     query = sql.SQL(
         "with zone as (select coalesce((select timezone from {profiles} where user_id = %(user)s), 'UTC') as name),"
         " events as ("
-        "  select p.id, p.company, (p.next_date + coalesce(p.next_time, time '00:00')"
-        "   + case when p.next_time is null then interval '1 day' else interval '0' end) at time zone zone.name as at"
+        "  select p.id, p.company, p.followup,"
+        "   (p.next_date + coalesce(p.next_time, time '00:00')"
+        "    + case when p.next_time is null then interval '1 day' else interval '0' end) at time zone zone.name as at,"
+        "   (p.next_date + coalesce(p.next_time, time '00:00')) at time zone zone.name as since"
         "  from {pipeline} p cross join zone"
-        "  where p.user_id = %(user)s and p.superseded_by is null and p.followup is null and p.next_date is not null"
+        "  where p.user_id = %(user)s and p.superseded_by is null and p.next_date is not null"
+        "   and (p.followup is null or p.followup = 'due')"
         " )"
-        " select e.id::text from events e"
-        " where e.at <= %(now)s and e.at >= %(now)s - %(within)s"
-        " and not exists ("
-        "  select 1 from {memories} m join {sessions} s on s.id = m.source_session"
-        "  where m.user_id = %(user)s and m.superseded_by is null and s.started_at > e.at"
-        "  and exists (select 1 from unnest(m.entities) as named where lower(named) = lower(e.company))"
-        " )"
-        " order by e.at, e.id"
-    ).format(
-        profiles=sql.Identifier(schema, "profiles"), pipeline=sql.Identifier(schema, "pipeline"),
-        memories=sql.Identifier(schema, "memories"), sessions=sql.Identifier(schema, "sessions"),
-    )
-    return [row[0] for row in conn.execute(query, {"user": user_id, "now": now, "within": within}).fetchall()]
+        " select id::text, company, at, since, followup from events"
+        " where at <= %(now)s and (followup = 'due' or at >= %(now)s - %(within)s)"
+        " order by at, id"
+    ).format(profiles=sql.Identifier(schema, "profiles"), pipeline=sql.Identifier(schema, "pipeline"))
+    return [tuple(row) for row in conn.execute(query, {"user": user_id, "now": now, "within": within}).fetchall()]
+
+
+def mentions_after(
+    conn: psycopg.Connection, user_id: UUID, after: datetime, *, schema: str = "public"
+) -> list[tuple[datetime, tuple[str, ...]]]:
+    """When each current memory with entities was said, and its entities, for sessions that started after `after`."""
+    query = sql.SQL(
+        "select s.started_at, m.entities from {memories} m join {sessions} s on s.id = m.source_session"
+        " where m.user_id = %s and m.superseded_by is null and s.started_at > %s and cardinality(m.entities) > 0"
+    ).format(memories=sql.Identifier(schema, "memories"), sessions=sql.Identifier(schema, "sessions"))
+    return [(started, tuple(entities)) for started, entities in conn.execute(query, (user_id, after)).fetchall()]
 
 
 @dataclass(frozen=True)
@@ -723,12 +730,13 @@ class ApplyCounts:
     supersedes: int = 0
     drops: int = 0
     followups: int = 0
+    settled: int = 0  # follow-ups marked due earlier and talked about since: marked asked
     skipped: int = 0  # actions whose memories changed after the plan was made: deleted, edited or superseded
 
 
 def apply_compaction(
     conn: psycopg.Connection, user_id: UUID, plan: "Plan", merged_embeddings: Sequence[list[float]], followups: Sequence[str],
-    *, schema: str = "public",
+    *, settled: Sequence[str] = (), schema: str = "public",
 ) -> ApplyCounts:
     """Write a compaction plan, all in one transaction. Run inside as_user() on the live database, so RLS applies.
 
@@ -736,7 +744,8 @@ def apply_compaction(
     the plan read: the owner may have deleted or edited it on What Wren knows, or extraction may have raced it. A
     merge inserts the merged memory and supersedes its members. A drop deletes the memory and every older version
     that leads to it, as What Wren knows does, so none of them turns current again. Follow-ups are marked due only
-    where they're still unmarked and current. With no follow-ups, the pipeline isn't touched."""
+    where they're still unmarked and current, and settled ones (talked about since) go from due to asked. With
+    neither, the pipeline isn't touched."""
     memories = sql.Identifier(schema, "memories")
     lock = sql.SQL(
         "select id::text, text from {} where user_id = %s and id = any(%s::uuid[]) and superseded_by is null for update"
@@ -779,11 +788,17 @@ def apply_compaction(
                 continue
             _delete_current(conn, "memories", user_id, UUID(memory.id), schema)
             drops += 1
-        marked = 0
+        marked = cleared = 0
+        pipeline = sql.Identifier(schema, "pipeline")
         if followups:
             mark = sql.SQL(
                 "update {} set followup = 'due' where user_id = %s and id = any(%s::uuid[])"
                 " and followup is null and superseded_by is null"
-            ).format(sql.Identifier(schema, "pipeline"))
+            ).format(pipeline)
             marked = conn.execute(mark, (user_id, list(followups))).rowcount
-    return ApplyCounts(merges, merged, supersedes, drops, marked, skipped)
+        if settled:
+            settle = sql.SQL(
+                "update {} set followup = 'asked' where user_id = %s and id = any(%s::uuid[]) and followup = 'due'"
+            ).format(pipeline)
+            cleared = conn.execute(settle, (user_id, list(settled))).rowcount
+    return ApplyCounts(merges, merged, supersedes, drops, marked, cleared, skipped)

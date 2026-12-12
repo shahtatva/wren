@@ -141,7 +141,7 @@ def test_compact_user_calls_no_model_without_groups_and_writes_nothing_in_a_dry_
     pairs: list[tuple[str, str]] = []
     monkeypatch.setattr(store, "compaction_memories", lambda conn, user_id, kinds, schema="public": rows)
     monkeypatch.setattr(store, "similar_pairs", lambda conn, user_id, threshold, kinds, schema="public": pairs)
-    monkeypatch.setattr(store, "due_followups", lambda conn, user_id, now, within, schema="public": ["p1"])
+    monkeypatch.setattr(compact, "followup_changes", lambda conn, user_id, now, schema="public": (["p1"], []))
 
     def no_write(*args, **kwargs):
         raise AssertionError("a dry run wrote something")

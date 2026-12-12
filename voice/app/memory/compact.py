@@ -21,6 +21,7 @@ from pydantic import BaseModel
 
 from app.config import Settings
 from app.memory import store
+from app.mock import same_company
 from app.memory.llm import generate_json
 from app.memory.types import MEMORY_KINDS, MemoryRow
 
@@ -221,6 +222,24 @@ def judge(prompt: str, settings: Settings, *, sleep: Callable[[float], None] = t
     return generate_json(prompt, Judgement, settings, model=model)
 
 
+def followup_changes(conn, user_id, now: datetime, *, schema: str = "public") -> tuple[list[str], list[str]]:
+    """Which pipeline rows become "how did it go?" follow-ups (due), and which due ones were talked about since and
+    are settled (asked). Talked about means a current memory from a session after the event names the company, by
+    the app's company match: whole words, so "Velloway" counts for "Velloway Analytics"."""
+    candidates = store.followup_candidates(conn, user_id, now, FOLLOWUP_WITHIN, schema=schema)
+    if not candidates:
+        return [], []
+    mentions = store.mentions_after(conn, user_id, min(since for _, _, _, since, _ in candidates), schema=schema)
+    due, settled = [], []
+    for row_id, company, _, since, state in candidates:
+        talked = any(said > since and any(same_company(name, company) for name in names) for said, names in mentions)
+        if state is None and not talked:
+            due.append(row_id)
+        elif state == "due" and talked:
+            settled.append(row_id)
+    return due, settled
+
+
 def _said_order(row: MemoryRow) -> tuple:
     return (row.said_at, row.kind, row.text, row.id)
 
@@ -236,6 +255,7 @@ class UserReport:
     supersedes: int = 0
     drops: int = 0
     followups: int = 0
+    settled: int = 0  # due follow-ups talked about since, marked asked
     refused: int = 0
     skipped: int = 0
 
@@ -276,18 +296,18 @@ def compact_user(
         merges, supersedes, refused = plan_actions(groups, labels, judge(prompt))
     touched = {m.id for merge in merges for m in merge.members} | {m.id for pair in supersedes for m in pair}
     dropped = tuple(row for row in rows if drops and row.id not in touched and droppable(row, now, tracked_since))
-    due = store.due_followups(conn, user_id, now, FOLLOWUP_WITHIN, schema=schema) if followups else []
+    due, settled = followup_changes(conn, user_id, now, schema=schema) if followups else ([], [])
     plan = Plan(tuple(merges), tuple(supersedes), dropped, len(groups), too_big, refused)
     report = UserReport(
         groups=len(groups), too_big=too_big, merges=len(merges), merged=sum(len(m.members) for m in merges),
-        supersedes=len(supersedes), drops=len(dropped), followups=len(due), refused=refused,
+        supersedes=len(supersedes), drops=len(dropped), followups=len(due), settled=len(settled), refused=refused,
     )
-    if not apply or not (merges or supersedes or dropped or due):
+    if not apply or not (merges or supersedes or dropped or due or settled):
         return report, plan
     embeddings = embed([merge.text for merge in merges]) if merges else []
     with writing() if writing is not None else nullcontext():
-        counts = store.apply_compaction(conn, user_id, plan, embeddings, due, schema=schema)
+        counts = store.apply_compaction(conn, user_id, plan, embeddings, due, settled=settled, schema=schema)
     return replace(
         report, merges=counts.merges, merged=counts.merged, supersedes=counts.supersedes, drops=counts.drops,
-        followups=counts.followups, skipped=counts.skipped,
+        followups=counts.followups, settled=counts.settled, skipped=counts.skipped,
     ), plan

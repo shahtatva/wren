@@ -51,7 +51,7 @@ def run_all(apply: bool) -> list[Result]:
 def _counts(report: UserReport) -> str:
     return (
         f"{report.groups} groups ({report.too_big} too big), {report.merges} merges ({report.merged} memories), "
-        f"{report.supersedes} supersedes, {report.drops} drops, {report.followups} follow-ups, "
+        f"{report.supersedes} supersedes, {report.drops} drops, {report.followups} follow-ups ({report.settled} settled), "
         f"{report.refused} refused, {report.skipped} skipped"
     )
 

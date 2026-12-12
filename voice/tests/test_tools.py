@@ -607,7 +607,7 @@ def test_compact_is_a_dry_run_by_default_and_prints_counts_only(capsys, monkeypa
     assert tool.main([], run=lambda apply: applied.append(apply) or _compaction_results()) == 0
     out = capsys.readouterr().out
     assert applied == [False]
-    assert "user 1: 2 groups (0 too big), 1 merges (2 memories), 1 supersedes, 1 drops, 1 follow-ups, 0 refused, 0 skipped" in out
+    assert "user 1: 2 groups (0 too big), 1 merges (2 memories), 1 supersedes, 1 drops, 1 follow-ups (0 settled), 0 refused, 0 skipped" in out
     assert "user 2: 0 groups" in out and "dry run: nothing written" in out
     assert "churn" not in out and "oat milk" not in out and "0b8d1f4e" not in out
     assert tool.main(["--apply"], run=lambda apply: applied.append(apply) or []) == 0
