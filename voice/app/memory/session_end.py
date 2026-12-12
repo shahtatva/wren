@@ -37,6 +37,7 @@ logger = logging.getLogger(__name__)
 LABEL_CHARS = 8  # the session label the model sees: the uuid's first 8 hex characters
 SPEAKERS = ("user", "wren")
 EXTRACT_TRIES = 2  # a session that fails twice is set aside until the next restart
+REFUSALS = 3  # a session whose write is refused this often (it keeps moving: live on another server) is set aside
 STATEMENT_TIMEOUT_MS = 30_000  # the job's own connection: nothing it runs comes near this
 
 
@@ -126,7 +127,11 @@ class _Pending:
     id: UUID
     user_id: UUID
     tries: int = 0
-    not_before: float = 0.0  # after a failure: when it may be tried again
+    refusals: int = 0
+    not_before: float = 0.0  # after a failure or a refused write: when it may be tried again
+    # The last extraction, and what it was made from (row version, pipeline row ids, time zone): after a rate limit on
+    # the embeddings or the summary, the next try goes on from it instead of spending another Flash call.
+    last_extraction: tuple[tuple, Extraction] | None = None
 
 
 class _RateLimited(Exception):
@@ -212,12 +217,15 @@ class ExtractionJob:
                 outcome = await self._extract(item, saved, registry)
                 if outcome == "paused":
                     return SweepCounts(**counts, paused=True)
+                if outcome == "refused_set_aside":
+                    counts["refused"] += 1
+                    counts["set_aside"] += 1
                 if outcome in counts:
                     counts[outcome] += 1
                 if outcome == "set_aside":
                     counts["failed"] += 1
-                if outcome == "failed":
-                    break  # set aside, it no longer holds this user's later sessions back
+                if outcome in ("failed", "refused"):
+                    break  # it waits to be tried again, and this user's later sessions wait with it
         return SweepCounts(**counts, paused=False)
 
     async def _by_user(self, registry: ConversationRegistry) -> list[tuple[UUID, list[tuple[_Pending, SavedSession | None]]]]:
@@ -239,7 +247,7 @@ class ExtractionJob:
         """One session: "extracted", "refused", "skipped", "failed", "set_aside" or "paused"."""
         started = time.perf_counter()
         try:
-            prepared = await asyncio.to_thread(self._prepare, saved)
+            prepared = await asyncio.to_thread(self._prepare, saved, item)
             if prepared.write is None:
                 self._queue.pop(item.id, None)
                 return "skipped"
@@ -266,8 +274,20 @@ class ExtractionJob:
             logger.warning("session-end extraction failed, retrying in %.0f s: session %s: %s",
                            self._tuning.extract_retry_s, item.id, type(e).__name__)
             return "failed"
-        self._queue.pop(item.id, None)
-        outcome = "extracted" if written else "refused"
+        if written:
+            outcome = "extracted"
+            self._queue.pop(item.id, None)
+        else:
+            # It moved after it was read: a late save, or a resume here or on another server. Try again once it
+            # has been quiet for extract_after_s, and give up after REFUSALS, so a session that's live elsewhere
+            # costs a few Flash calls, not one a minute.
+            item.refusals += 1
+            outcome = "refused" if item.refusals < REFUSALS else "refused_set_aside"
+            if outcome == "refused":
+                item.not_before = self._clock() + self._tuning.extract_after_s
+            else:
+                self._queue.pop(item.id, None)
+                self._set_aside.add(item.id)
         write = prepared.write
         logger.info(
             "session-end extraction %s: session %s, %d turns, %d memories, %d pipeline rows, %d dropped for crisis, "
@@ -277,7 +297,7 @@ class ExtractionJob:
         )
         return outcome
 
-    def _prepare(self, saved: SavedSession | None) -> _Prepared:
+    def _prepare(self, saved: SavedSession | None, item: _Pending) -> _Prepared:
         """Steps 1 to 8 of the design: everything but the write. Runs in a worker thread."""
         if saved is None or saved.extracted or not saved.transcript:
             return _Prepared(saved, None)
@@ -290,9 +310,14 @@ class ExtractionJob:
         rows = self._store.pipeline(saved.user_id)
         tz = self._store.timezone(saved.user_id)
         ms["load"] = _ms(t)
-        t = time.perf_counter()
-        extraction = self._call(self._models.extract, session, [item for _, item in rows], tz)
-        ms["extract"] = _ms(t)
+        made_from = (saved.version, tuple(row_id for row_id, _ in rows), tz)
+        if item.last_extraction is not None and item.last_extraction[0] == made_from:
+            extraction = item.last_extraction[1]
+        else:
+            t = time.perf_counter()
+            extraction = self._call(self._models.extract, session, [row for _, row in rows], tz)
+            ms["extract"] = _ms(t)
+            item.last_extraction = (made_from, extraction)
         kept_, crisis = keep(extraction, session)
         restored = restore_ids(kept_, ids)
         t = time.perf_counter()

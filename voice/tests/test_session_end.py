@@ -175,7 +175,8 @@ class FakeStore:
 
     def write(self, saved_session, write, at):
         self.writes.append((saved_session, write, at))
-        if self.refuse:
+        if self.refuse:  # the session moved after it was read, so its version did too
+            self.sessions[saved_session.id] = replace(saved_session, version=saved_session.version + "+")
             return False
         self.sessions[saved_session.id] = replace(saved_session, extracted=True)
         return True
@@ -360,12 +361,15 @@ def test_a_refused_write_requeues_without_counting_a_failure():
     # A late save or a resume moved the session after it was read: it waits for a later sweep.
     store, models = FakeStore(saved()), FakeModels()
     store.refuse = True
-    job, _ = job_with(store, models)
+    job, clock = job_with(store, models)
     job.queue(str(SID), USER)
     assert sweep(job) == SweepCounts(0, 1, 0, 0, False)
     store.refuse = False
     store.waiting_list = [WaitingSession(SID, USER, STARTED)]
+    assert sweep(job) == SweepCounts(0, 0, 0, 0, False)  # it waits until it has been quiet again
+    clock.t += FAST.extract_after_s
     assert sweep(job) == SweepCounts(1, 0, 0, 0, False)
+    assert len(models.extract_calls) == 2  # the session moved, so the first extraction didn't count
 
 
 def test_a_users_later_session_waits_while_an_earlier_one_awaits_its_retry():
@@ -511,3 +515,59 @@ def test_the_sweep_does_nothing_with_no_runtime_or_no_job():
             task.cancel()
 
         asyncio.run(run_briefly())
+
+
+def test_a_session_refused_three_times_is_set_aside():
+    # Live on the other server (a dev server and Render share the database), it keeps being listed and keeps
+    # moving: it costs at most three Flash calls, not one a minute.
+    store, models = FakeStore(saved()), FakeModels()
+    store.refuse = True
+    store.waiting_list = [WaitingSession(SID, USER, STARTED)]
+    job, clock = job_with(store, models)
+    results = []
+    for _ in range(3):
+        results.append(sweep(job))
+        clock.t += FAST.extract_after_s
+    assert results == [SweepCounts(0, 1, 0, 0, False), SweepCounts(0, 1, 0, 0, False), SweepCounts(0, 1, 0, 1, False)]
+    clock.t += 10_000
+    assert sweep(job) == SweepCounts(0, 0, 0, 0, False)
+    assert len(models.extract_calls) == 3
+
+
+def test_a_refused_session_holds_back_the_users_later_sessions():
+    first, second = saved(), saved(session_id=uuid4(), started=STARTED + timedelta(hours=1))
+    store, models = FakeStore(first, second), FakeModels()
+    store.refuse = True
+    job, clock = job_with(store, models)
+    job.queue(str(first.id), USER)
+    job.queue(str(second.id), USER)
+    assert sweep(job) == SweepCounts(0, 1, 0, 0, False)  # the second waits behind the first
+    store.refuse = False
+    clock.t += FAST.extract_after_s
+    assert sweep(job) == SweepCounts(2, 0, 0, 0, False)
+    assert [w[0].id for w in store.writes] == [first.id, first.id, second.id]
+
+
+def test_a_rate_limit_after_the_extraction_keeps_it_for_the_next_try():
+    # The Flash call already happened: after the pause, embeddings and the summary go on from it.
+    store, models = FakeStore(saved()), FakeModels(summary=RATE_LIMITED)
+    job, clock = job_with(store, models)
+    job.queue(str(SID), USER)
+    assert sweep(job).paused
+    models.summary = SUMMARY
+    clock.t += FAST.rate_limit_pause_s
+    assert sweep(job).extracted == 1
+    assert len(models.extract_calls) == 1
+
+
+def test_a_kept_extraction_is_dropped_when_the_session_moved():
+    store, models = FakeStore(saved()), FakeModels(summary=RATE_LIMITED)
+    job, clock = job_with(store, models)
+    job.queue(str(SID), USER)
+    assert sweep(job).paused
+    grown = TALK + [record(4, "user", "One more thing about Sprout.")]
+    store.sessions[SID] = replace(saved(transcript=grown), version="v2")
+    models.summary = SUMMARY
+    clock.t += FAST.rate_limit_pause_s
+    assert sweep(job).extracted == 1
+    assert len(models.extract_calls) == 2 and len(models.extract_calls[1][0].turns) == 4
