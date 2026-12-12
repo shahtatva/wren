@@ -264,6 +264,16 @@ def test_run_turn_yields_clean_segments_and_records_timing():
     assert timing.context_tokens > 100 and timing.model == "fake-model"
 
 
+def test_retrieved_memory_ids_are_kept_on_the_timing():
+    async def retrieve(text):
+        return Retrieved(HITS, 5.0)
+
+    timing = TurnTiming(turn=3, mode="checkin", input="text")
+    asyncio.run(_collect(run_turn(conversation(), "Sprout moved my screen", retrieve=retrieve, chat=FakeChat(["Noted."]), timing=timing)))
+    assert timing.memory_ids == ("m1", "m2")
+    assert "memory_ids" not in timing.record()  # ids aren't metrics, and turns.jsonl never carries them
+
+
 def test_retrieval_failure_keeps_the_turn_going():
     async def retrieve(text):
         raise RuntimeError("database is down")

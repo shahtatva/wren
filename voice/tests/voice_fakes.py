@@ -19,9 +19,10 @@ import psycopg
 from starlette.testclient import TestClient
 
 from app.config import VoiceSettings
-from app.conversation import Background, ConversationRegistry
+from app.conversation import Background, ConversationRegistry, Retrieved
 from app.main import app
 from app.memory.live import NoMemory
+from app.memory.types import Used
 from app.runtime import Runtime
 from app.throttle import Throttled
 from app.voice import clock
@@ -145,13 +146,15 @@ class RecordingMemory(NoMemory):
     def __init__(self):
         super().__init__("test")
         self.appended, self.closed, self.opened = [], [], []
+        self.used = []  # what each save said the turn used (memory ids, the follow-up asked about)
 
     async def open_session(self, user_id, mode, tz, resume_id, now):
         self.opened.append(user_id)
         return await super().open_session(user_id, mode, tz, resume_id, now)
 
-    async def append(self, session_id, user_id, turns):
+    async def append(self, session_id, user_id, turns, used=Used()):
         self.appended.extend(turns)
+        self.used.append(used)
 
     async def close_session(self, session_id, user_id, now):
         self.closed.append(session_id)
@@ -164,11 +167,22 @@ class FlakyMemory(RecordingMemory):
         super().__init__()
         self.failures, self.tries = failures, 0
 
-    async def append(self, session_id, user_id, turns):
+    async def append(self, session_id, user_id, turns, used=Used()):
         self.tries += 1
         if self.tries <= self.failures:
             raise psycopg.OperationalError("server closed the connection unexpectedly")
-        await super().append(session_id, user_id, turns)
+        await super().append(session_id, user_id, turns, used)
+
+
+class RecallingMemory(RecordingMemory):
+    """Memory whose retrieval finds `hits` for every message, as when the user has memories."""
+
+    def __init__(self, hits):
+        super().__init__()
+        self.hits = list(hits)
+
+    async def retrieve(self, user_id, text):
+        return Retrieved(self.hits, 1.0)
 
 
 class SavingMemory(RecordingMemory):

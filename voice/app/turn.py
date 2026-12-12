@@ -696,6 +696,7 @@ async def _retrieve_memories(
         timing.retrieval_fallback = f"error:{type(e).__name__}"
     timing.retrieval_end = clock.now()
     timing.memories = len(hits)
+    timing.memory_ids = tuple(hit.id for hit in hits)
     return hits
 
 

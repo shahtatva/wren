@@ -9,7 +9,7 @@ keeps its own copy of these tables in a separate schema (evals/schema.py).
 """
 
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, time
@@ -217,6 +217,23 @@ def append_turns(conn: psycopg.Connection, session_id: UUID, turns: list[dict], 
         "), '[]'::jsonb) where id = %s"
     ).format(sql.Identifier(schema, "sessions"))
     conn.execute(query, (Jsonb(turns), session_id))
+
+
+def mark_used(conn: psycopg.Connection, user_id: UUID, memory_ids: Sequence[str], *, schema: str = "public") -> None:
+    """Stamp last_used_at on the user's memories that a reply had in its context. Ids that aren't uuids are
+    skipped, and with none there's no query."""
+    ids = []
+    for memory_id in memory_ids:
+        try:
+            ids.append(UUID(memory_id))
+        except ValueError:
+            continue
+    if not ids:
+        return
+    query = sql.SQL("update {} set last_used_at = now() where user_id = %s and id = any(%s::uuid[])").format(
+        sql.Identifier(schema, "memories")
+    )
+    conn.execute(query, (user_id, ids))
 
 
 def end_session(conn: psycopg.Connection, session_id: UUID, ended_at: datetime, *, schema: str = "public") -> None:

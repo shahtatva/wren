@@ -25,6 +25,7 @@ from typing import Annotated, Literal
 
 from app.conversation import Conversation, reply_runs
 from app.memory.live import adopt, save_turns
+from app.memory.types import Used
 from app.runtime import Runtime, get_runtime
 from app.throttle import Throttled
 from app.turn import Spoken, run_turn
@@ -170,7 +171,8 @@ async def post_turn(body: TurnRequest, request: Request) -> Response:
         if timing.outcome == "failed":
             yield json.dumps({"type": "error", "code": "reply_failed", "message": REPLY_FAILED}) + "\n"
         # A save that fails twice is only logged: the reply stands, as it does on the voice socket.
-        await save_turns(memory, convo.session_id, user_id, records, runtime.tuning.save_retry_s)
+        used = Used(timing.memory_ids, timing.asked_about)
+        await save_turns(memory, convo.session_id, user_id, records, runtime.tuning.save_retry_s, used=used)
         log_turn(convo.session_id, timing)
         yield json.dumps({"type": "end", "metrics": timing.record()}) + "\n"
 

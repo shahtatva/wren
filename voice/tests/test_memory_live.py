@@ -10,7 +10,8 @@ import pytest
 from app.config import Settings
 from app.conversation import Background, HistoryTurn
 from app.memory import live, store
-from app.memory.live import MemoryOff, MemoryProvider, NoMemory, PostgresMemory, _history
+from app.memory.live import MemoryOff, MemoryProvider, NoMemory, PostgresMemory, _history, save_turns
+from app.memory.types import Used
 
 USER = UUID("6f1c2c1e-3d1a-4a52-9a43-0b7f2a1f9e10")
 NOW = datetime(2026, 10, 16, 23, 0, tzinfo=timezone.utc)
@@ -257,3 +258,13 @@ def test_a_reopen_clears_the_sessions_end_as_the_user(monkeypatch):
 
 def test_no_memory_has_nothing_to_reopen():
     assert asyncio.run(NoMemory("no schema").reopen("any-id", USER)) is None
+
+
+def test_save_turns_passes_what_the_turn_used():
+    from tests.voice_fakes import RecordingMemory
+
+    memory = RecordingMemory()
+    record = {"id": "s:t01", "speaker": "user", "text": "hi"}
+    asyncio.run(save_turns(memory, "s", USER, [record], 0.0, used=Used(("m1",), "p1")))
+    asyncio.run(save_turns(memory, "s", USER, [record], 0.0))
+    assert memory.used == [Used(("m1",), "p1"), Used()]

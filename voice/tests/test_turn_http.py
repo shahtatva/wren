@@ -7,7 +7,8 @@ from starlette.testclient import TestClient
 from app.main import app
 from app.memory.live import NoMemory
 from app.voice.protocol import USER_TEXT_MAX
-from tests.voice_fakes import ORIGIN, FakeAuth, FakeChat, FlakyMemory, RecordingMemory, SavingMemory, make_runtime
+from app.memory.types import SearchHit, Used
+from tests.voice_fakes import ORIGIN, FakeAuth, FakeChat, FlakyMemory, RecallingMemory, RecordingMemory, SavingMemory, make_runtime
 
 SIGNED_IN = UUID("0b8d1f4e-9c2a-4f6e-8a1d-3e5f7a9b1c2d")
 
@@ -219,5 +220,16 @@ def test_post_turn_takes_a_pasted_job_description():
         assert over.status_code == 422
         [problem] = over.json()["detail"]
         assert problem["type"] == "string_too_long" and problem["loc"] == ["body", "text"]
+    finally:
+        app.state.runtime = None
+
+
+def test_a_saved_text_turn_carries_its_memory_ids():
+    memory = RecallingMemory([SearchHit("m1", "story", "The consulting club story", ("s1:t04",), 0.04)])
+    app.state.runtime = make_runtime(FakeChat([["Noted."]]), memory=memory)
+    try:
+        with TestClient(app, client=("127.0.0.1", 50000)) as client:
+            client.post("/turn", json={"text": "Tell me my story"}, headers={"origin": ORIGIN})
+        assert memory.used == [Used(("m1",), None)]
     finally:
         app.state.runtime = None

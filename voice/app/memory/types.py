@@ -82,6 +82,15 @@ class FeedbackNote:
 
 
 @dataclass(frozen=True)
+class Used:
+    """What a saved turn used: the memories retrieval put in its context, and the pipeline row its opener asked
+    about. Saving the turn stamps them (last_used_at, and followup = 'asked'), so compaction can tell what's unused."""
+
+    memories: tuple[str, ...] = ()
+    asked: str | None = None
+
+
+@dataclass(frozen=True)
 class SearchHit:
     id: str
     kind: str

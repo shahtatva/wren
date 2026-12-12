@@ -37,6 +37,7 @@ from app.memory.store import (
     load_saved_session,
     load_transcript,
     mark_superseded,
+    mark_used,
     pipeline_between,
     previous_session,
     recent_feedback,
@@ -732,3 +733,34 @@ def test_knows_is_saving_only_for_a_recently_ended_unextracted_session(db):
     assert saving(a) is True
     with as_user(conn, a):
         assert load_knows(conn, a).saving is False  # no window given: never saving
+
+
+def _last_used(conn, memory_id):
+    return conn.execute("select last_used_at from public.memories where id = %s", (memory_id,)).fetchone()[0]
+
+
+def test_mark_used_stamps_only_the_users_own_current_memories(db):
+    conn, a, b = db
+    mine, other_mine = _memory(conn, a, _session(conn, a, 8), "mine"), _memory(conn, a, _session(conn, a, 9), "not used")
+    theirs = _memory(conn, b, _session(conn, b, 8), "theirs")
+    with as_user(conn, a):
+        mark_used(conn, a, [str(mine), str(theirs), "not-a-uuid"])
+        mark_used(conn, a, [])  # nothing to stamp: no query
+    assert _last_used(conn, mine) is not None
+    assert _last_used(conn, other_mine) is None and _last_used(conn, theirs) is None
+
+
+def test_postgres_append_saves_turns_and_stamps_used_memories(db):
+    from app.memory.types import Used
+
+    conn, a, _ = db
+    with as_user(conn, a):
+        session_id = start_session(conn, a, "checkin", NOW)
+    used = _memory(conn, a, _session(conn, a, 8), "the consulting club story")
+    memory = PostgresMemory(None)
+    memory._run = lambda work: work(conn)  # the test's connection and transaction, not a new one
+    turn = {"id": f"{session_id}:t01", "speaker": "user", "text": "hi"}
+    asyncio.run(memory.append(str(session_id), a, [turn], Used((str(used),), None)))
+    with as_user(conn, a):
+        assert [t["id"] for t in load_transcript(conn, session_id)[2]] == [turn["id"]]
+    assert _last_used(conn, used) is not None
