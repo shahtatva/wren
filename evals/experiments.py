@@ -1,4 +1,12 @@
-"""E1–E3: what to store, what to search with, and how to rank. Metrics: the memory-evals skill.
+"""E1–E4: what to store, what to search with, how to rank, and whether compaction pays off. Metrics: the
+memory-evals skill.
+
+E4 loads atomic storage once per arm, under the arm's own user ids. "merge" runs the live compaction job
+(app.memory.compact.compact_user) after each eval day, merging and superseding but never dropping. "nightly" does
+the same, then one more run 31 days after the persona's last session with drops on: the eval never records usage,
+so that shows the drop rule's worst case, a user who comes back a month later. Follow-ups are pipeline state, not
+memories, and the eval schema has no pipeline table, so E4 leaves them out. The memory count after the last night
+goes into each E4 row's change text.
 
 Each experiment varies one factor from a shared base: atomic storage, the raw probe
 question as the query, and vector-only ranking. The base appears in all three experiments
@@ -17,13 +25,14 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
 import psycopg
 
 from app.config import EMBED_DIM, Settings
+from app.memory import compact as compaction
 from app.memory import extract as extraction
 from app.memory import hyde as hyde_module
 from app.memory import rewrite as rewrite_module
@@ -34,7 +43,8 @@ from app.memory.store import connect, hybrid_search_many
 from app.memory.types import ExtractedMemory, Extraction, PipelineItem, SearchHit, Session
 from evals.cache import cache_key, cached_batch, cached_json
 from evals.evalset import EvalSet, Probe, gold_turns, stale_turns
-from evals.ingest import STORAGE, TIMEZONE, ingest, user_id_for
+from app.memory.compact import Judgement, compact_user
+from evals.ingest import STORAGE, TIMEZONE, ingest, night_after, user_id_for
 from evals.results import git_commit, utc_now
 from evals.retry import with_retries
 from evals.schema import SCHEMA, reset
@@ -48,6 +58,8 @@ RANKINGS = {
     "rrf": {"recency_weight": 0.0, "importance_weight": 0.0},
     "rrf_boost": {},  # hybrid_search()'s defaults, as the app runs it
 }
+COMPACTIONS = ("none", "merge", "nightly")
+FINAL_NIGHT = timedelta(days=30)  # "nightly" drops a month on: 31 days after the last session, at 08:00 UTC
 # Groq's free tier allows 30 requests and 8,000 tokens a minute. A rewrite is about 450 tokens.
 GROQ_INTERVAL_S = 4.0
 
@@ -57,6 +69,7 @@ class Config:
     storage: str  # chunk512 | turn | atomic
     query: str  # raw | rewrite | hyde
     ranking: str  # vector | rrf | rrf_boost
+    compaction: str = "none"  # none | merge | nightly
 
 
 BASE = Config(storage="atomic", query="raw", ranking="vector")
@@ -64,6 +77,7 @@ EXPERIMENTS = {
     "E1": ("storage", STORAGE),
     "E2": ("query", ("raw", "rewrite", "hyde")),
     "E3": ("ranking", tuple(RANKINGS)),
+    "E4": ("compaction", COMPACTIONS),
 }
 
 
@@ -92,6 +106,7 @@ class Services:
     embed_query: Callable[[list[str], str], Timed]  # texts, task ("query" or "document") -> vectors
     rewrite: Callable[[str], Timed]  # question -> 2-3 questions
     hyde: Callable[[str], Timed]  # question -> hypothetical memory note
+    compact_judge: Callable[[str], Judgement] | None = None  # compaction prompt -> judgement (E4)
 
 
 Search = Callable[[UUID, list[str], list[list[float]], int, dict], list[list[SearchHit]]]
@@ -115,7 +130,7 @@ def probe_outcome(evalset: EvalSet, probe: Probe, config: Config, services: Serv
         api_ms += timed.ms
         return timed.value
 
-    user_id = user_id_for(config.storage, probe.persona)
+    user_id = user_id_for(config.storage, probe.persona, config.compaction)
     result = retrieve(
         probe.question,
         rewrite=lambda message: questions,
@@ -144,9 +159,14 @@ def run_experiment(
 ) -> dict[str, list[ProbeOutcome]]:
     configs = variants(experiment, only)
     reset(conn, schema)
-    for storage in sorted({config.storage for _, config in configs}, key=STORAGE.index):
-        items = ingest(conn, evalset, storage, services.extract, services.embed_documents, schema)
-        print(f"{storage}: {items} items loaded", flush=True)
+    arms = sorted({(c.storage, c.compaction) for _, c in configs}, key=lambda a: (STORAGE.index(a[0]), COMPACTIONS.index(a[1])))
+    for storage, arm in arms:
+        items = ingest(
+            conn, evalset, storage, services.extract, services.embed_documents, schema,
+            compaction=arm, after_day=nightly_compaction(arm, conn, services, schema),
+        )
+        final_night(storage, arm, conn, services, schema, evalset)
+        print(f"{storage}" + (f" + {arm}" if arm != "none" else "") + f": {items} items loaded", flush=True)
 
     def search(user_id, questions, vectors, k, ranking):
         return hybrid_search_many(conn, user_id, questions, vectors, k, AS_OF, schema=schema, ranking=ranking)
@@ -163,6 +183,53 @@ def run_experiment(
     finally:
         retrieve_log.setLevel(level)
     return results
+
+
+def nightly_compaction(arm: str, conn, services: Services, schema: str) -> Callable[[UUID, datetime], None] | None:
+    """E4's job after each eval day: the live compaction, merging and superseding, never dropping. None without one."""
+    if arm == "none":
+        return None
+
+    def after_day(user_id: UUID, night: datetime) -> None:
+        compact_user(
+            conn, user_id, now=night, judge=services.compact_judge, embed=services.embed_documents, apply=True,
+            drops=False, followups=False, tracked_since=None, schema=schema,
+        )
+
+    return after_day
+
+
+def final_night(storage: str, arm: str, conn, services: Services, schema: str, evalset: EvalSet) -> None:
+    """The "nightly" arm's last run, a month after each persona's last session, with drops on."""
+    if arm != "nightly":
+        return
+    for persona in sorted(evalset.personas):
+        last = max(t.date for t in evalset.transcripts.values() if t.persona == persona)
+        compact_user(
+            conn, user_id_for(storage, persona, arm), now=night_after(last) + FINAL_NIGHT, judge=services.compact_judge,
+            embed=services.embed_documents, apply=True, drops=True, followups=False, tracked_since=None, schema=schema,
+        )
+
+
+def memory_count(conn, evalset: EvalSet, config: Config, schema: str = SCHEMA) -> int:
+    """Current items across the personas of one variant: what's left after its compaction."""
+    users = [user_id_for(config.storage, persona, config.compaction) for persona in evalset.personas]
+    query = f"select count(*) from {schema}.memories where superseded_by is null and user_id = any(%s)"
+    return conn.execute(query, (users,)).fetchone()[0]
+
+
+def result_rows(
+    experiment: str, results: dict[str, list[ProbeOutcome]], change: str, commit: str, started: str, counts: dict[str, int],
+) -> list[dict]:
+    """One results.csv row per variant. A variant with a memory count (E4) carries it in its change text."""
+    return [
+        {
+            "date": started, "commit": commit, "experiment": experiment, "variant": name,
+            "change": f"{change} (memories after: {counts[name]})" if name in counts else change,
+            **summarize(outcomes),
+        }
+        for name, outcomes in results.items()
+    ]
 
 
 def _timed_once(call: Callable[[], Any]) -> dict:
@@ -236,14 +303,18 @@ def live_services(settings: Settings) -> Services:
         call = paced_groq(lambda: hyde_module.hypothetical_note(question, settings))
         return Timed(**cached_json("hyde", key, lambda: with_retries(call)))
 
-    return Services(extract, embed_documents, embed_query, rewrite, hyde)
+    def compact_judge(prompt: str) -> Judgement:
+        # The prompt holds the template and every memory it weighs, in date order and without ids, so it's the key.
+        key = cache_key(settings.gemini_compact_model or settings.gemini_flash_model, prompt)
+        raw = cached_json("compact", key, lambda: with_retries(lambda: compaction.judge(prompt, settings).model_dump()))
+        return Judgement.model_validate(raw)
+
+    return Services(extract, embed_documents, embed_query, rewrite, hyde, compact_judge)
 
 
 def run(experiment: str, evalset: EvalSet, settings: Settings, change: str, only: tuple[str, ...] | None = None) -> list[dict]:
     commit, started = git_commit(), utc_now()
     with connect(settings.database_url) as conn:
         results = run_experiment(experiment, evalset, conn, live_services(settings), only)
-    return [
-        {"date": started, "commit": commit, "experiment": experiment, "variant": name, "change": change, **summarize(outcomes)}
-        for name, outcomes in results.items()
-    ]
+        counts = {name: memory_count(conn, evalset, config) for name, config in variants(experiment, only)} if experiment == "E4" else {}
+    return result_rows(experiment, results, change, commit, started, counts)

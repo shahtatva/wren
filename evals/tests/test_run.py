@@ -24,7 +24,7 @@ def test_change_is_required():
 
 
 def test_unimplemented_experiment_logs_nothing(harness):
-    assert run.main(["--experiment", "E4", "--change", "x"]) == 2
+    assert run.main(["--experiment", "E5", "--change", "x"]) == 2
     assert harness == []
 
 

@@ -76,3 +76,30 @@ def test_advance_pipeline_supersedes_replaced_items():
 def test_user_ids_are_stable_and_differ_per_storage_and_persona():
     assert user_id_for("atomic", "maya") == user_id_for("atomic", "maya")
     assert len({user_id_for(s, p) for s in ("chunk512", "turn", "atomic") for p in ("maya", "dev")}) == 6
+
+
+def test_compaction_arms_get_their_own_user_ids_and_none_keeps_the_old_ones():
+    assert user_id_for("atomic", "maya", "none") == user_id_for("atomic", "maya")
+    assert len({user_id_for("atomic", "maya", c) for c in ("none", "merge", "nightly")}) == 3
+
+
+def test_after_day_runs_once_per_eval_date_per_persona_after_its_last_session(monkeypatch):
+    from dataclasses import replace
+    from uuid import uuid4
+
+    from app.memory.types import Extraction
+    from evals import ingest as ingest_module
+
+    evalset = load_eval_set(FIXTURE)  # ana-s01 on October 1, ana-s02 on October 5
+    same_day = replace(evalset.transcripts["ana-s02"], id="ana-s03")
+    evalset = replace(evalset, transcripts={**evalset.transcripts, "ana-s03": same_day})
+    events = []
+    monkeypatch.setattr(ingest_module, "insert_session", lambda conn, user_id, session, schema: events.append(session.id) or uuid4())
+    monkeypatch.setattr(ingest_module, "insert_memories", lambda conn, user_id, sid, items, vectors, schema: [uuid4() for _ in items])
+    ingest_module.ingest(None, evalset, "atomic", lambda session, pipeline: Extraction([], []), lambda texts: [], "evals",
+                         compaction="merge", after_day=lambda user_id, night: events.append((user_id, night)))
+    uid = user_id_for("atomic", "ana", "merge")
+    assert events == [
+        "ana-s01", (uid, datetime(2026, 10, 2, 8, tzinfo=timezone.utc)),
+        "ana-s02", "ana-s03", (uid, datetime(2026, 10, 6, 8, tzinfo=timezone.utc)),
+    ]
