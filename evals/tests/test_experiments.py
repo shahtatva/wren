@@ -191,3 +191,17 @@ def test_the_e4_judge_is_cached_by_model_and_prompt(monkeypatch):
     settings = Settings("k", "flash-model", "embed", "groq", "rewrite", "db", "url", "secret")
     assert experiments.live_services(settings).compact_judge("the prompt") == Judgement(groups=[])
     assert asked == [("compact", experiments.cache_key("flash-model", "the prompt"))]
+
+
+def test_the_compaction_prompt_borrows_nothing_from_the_eval_set():
+    # Its examples must not mirror the answers E4 is scored on: no three-word run of any fact, and none of their numbers.
+    import re
+
+    from app.memory.compact import PROMPT_FILE
+    from evals.evalset import load_eval_set, shared_run
+
+    prompt = PROMPT_FILE.read_text(encoding="utf-8")
+    facts = [fact for persona in load_eval_set().personas.values() for fact in persona.facts.values()]
+    assert [(f.id, run) for f in facts if (run := shared_run(prompt, f.text, 3))] == []
+    numbers = {n for f in facts for n in re.findall(r"\d+", f.text) if len(n) > 1}
+    assert set(re.findall(r"\d+", prompt)) & numbers <= {"300"}  # the length limit, not an example

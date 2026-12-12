@@ -223,3 +223,11 @@ def test_a_memory_that_replaced_others_is_never_dropped():
     now = DAY0 + DROP_AFTER
     merged = MemoryRow("m", "episode", "The user likes oat milk lattes.", (), 1, (), "s0", DAY0, DAY0, None, replaced=True)
     assert not droppable(merged, now, None)
+
+
+def test_the_prompt_merges_a_one_detail_correction_and_never_hides_a_fact_still_true():
+    from app.memory.compact import PROMPT_FILE
+
+    prompt = PROMPT_FILE.read_text(encoding="utf-8")
+    assert "corrects one detail" in prompt and "keeps every other detail" in prompt
+    assert "rejection" not in prompt.lower() or "still true" in prompt
