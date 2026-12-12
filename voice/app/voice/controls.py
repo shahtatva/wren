@@ -25,7 +25,9 @@ _CORE = (
     rf"|turn\s+off\s+{_MIC}|turn\s+{_MIC}\s+off"
     r"|stop\s+hearing\s+me)"
 )
-_MUTE = re.compile(rf"^\W*{_OPENERS}{_REQUEST}{_CORE}{_TRAILERS}\W*$", re.IGNORECASE)
+# As a step-out's trailers, plus a closing "okay" or "thanks": "Stop listening for a bit, okay?"
+_CLOSERS = r"(?:\W+(?:okay|ok|thanks|thank\s+you))*"
+_MUTE = re.compile(rf"^\W*{_OPENERS}{_REQUEST}{_CORE}{_TRAILERS}{_CLOSERS}\W*$", re.IGNORECASE)
 
 
 def wants_mute(text: str) -> bool:

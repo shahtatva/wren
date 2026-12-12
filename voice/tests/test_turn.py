@@ -267,12 +267,15 @@ def test_the_persona_card_keeps_what_the_samples_needed():
 def test_the_persona_card_tells_the_truth_about_the_app():
     # Live session aff96a67 (2026-12-10): with nothing about the app in the card, Wren said "I'm not
     # listening unless you type" and "I'll pause now" while the mic stayed on.
+    # The listening controls (2026-12-10 design, section 10): a Mute button, "stop listening", and Unmute by tap.
     content = build_messages(conversation(), "hi", [], NOW, Tuning())[0]["content"]
     assert "talk out loud or type" in content
-    assert "tap the bird" in content and "Another tap turns it back on" in content
+    assert "only while their mic is on" in content
+    assert "tapping Mute" in content and 'saying "stop listening"' in content and "tapping Unmute" in content
     assert "after two quiet minutes" in content and Tuning().idle_s == 120  # the session's idle pause
-    assert "can't mute, pause or end" in content
-    assert "never say you've stopped listening" in content
+    assert "can't turn the mic on or off yourself" in content
+    assert "While the mic is on, you're listening" in content
+    assert "they can still type to you" in content
 
 
 async def _no_memories(text):

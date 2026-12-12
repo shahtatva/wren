@@ -21,6 +21,8 @@ from app.voice.controls import wants_mute
         "Stop hearing me.",
         "Do not listen to me for a bit.",
         "Mute my mic, Wren.",
+        "Stop listening for a bit, okay?",  # the samples' phrasing, from live session aff96a67
+        "Mute, thanks.",
     ],
 )
 def test_a_request_to_stop_listening_mutes(text):

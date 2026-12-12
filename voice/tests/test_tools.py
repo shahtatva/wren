@@ -314,6 +314,7 @@ def test_the_checkin_scenarios_set_one_scene_and_the_ramble_comes_with_its_quest
     by_name = {s.name: s for s in SCENARIOS if s.group == "checkin"}
     assert list(by_name) == [
         "nervous", "ramble", "memory", "person", "crisis", "still-listening", "stop-listening", "mute-yourself",
+        "not-listening",
     ]
     assert 100 <= len(RAMBLE.split()) <= 140  # about 120 words
     chat = FakeChat([["Okay."]])
