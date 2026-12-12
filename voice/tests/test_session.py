@@ -786,6 +786,151 @@ def test_unmute_by_tap_reconnects_hearing():
         session.__exit__(None, None, None)
 
 
+def test_a_crisis_said_just_before_a_tap_mute_still_reaches_wren():
+    # Checkpoint review 2, finding 1: Nova-3's final lands about a second after the words, so after the tap.
+    chat = FakeChat([OPENING, ["Okay so here is the thing. ", "And more."], ["I'm really glad you told me."]], hang_after={1: 1})
+    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    try:
+        ws.send_json({"type": "user_text", "text": "Tell me"})
+        wire.until("segment_end", turn=2, seg=0)  # Wren is speaking
+        ws.send_json({"type": "mic", "on": False})  # the owner taps Mute right after saying it
+        time.sleep(0.1)
+        stt.emit(final("I want to kill myself.", 0.1, 0.9))
+        user, _ = wire.until("user_turn", turn=3, timeout=2)
+        assert user["text"] == "I want to kill myself."
+        assert not [m for m in wire.quiet(0.3) if m["type"] == "mic"]  # and the mic stays off: no silent unmute
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_stop_listening_said_over_wren_mutes_without_a_page_pause():
+    # Checkpoint review 2, finding 2: Chrome turns speech over Wren down, so the page often never pauses.
+    chat = FakeChat([OPENING, ["Okay so here is the thing. ", "And more."]], hang_after={1: 1})
+    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    try:
+        ws.send_json({"type": "user_text", "text": "Tell me"})
+        wire.until("segment_end", turn=2, seg=0)
+        stt.emit(final("Stop listening.", 0.1, 0.9))
+        wire.until("mic", timeout=2)
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_mute_said_over_wren_with_a_page_pause_mutes():
+    chat = FakeChat([OPENING, ["Okay so here is the thing. ", "And more."]], hang_after={1: 1})
+    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    try:
+        ws.send_json({"type": "user_text", "text": "Tell me"})
+        wire.until("segment_end", turn=2, seg=0)
+        ws.send_json({"type": "playback", "turn": 2, "seg": 0, "event": "start"})
+        ws.send_json({"type": "barge_in", "turn": 2, "seg": 0, "played_ms": 80, "onset_ms": 110})
+        time.sleep(0.05)
+        stt.emit(final("Mute.", 0.1, 0.9))  # one word, and not a stop word: still a request
+        wire.until("mic", timeout=2)
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_wrens_own_words_about_muting_never_mute():
+    chat = FakeChat([OPENING, ["You can tap Mute, or say stop listening. ", "Either works."]], hang_after={1: 1})
+    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    try:
+        ws.send_json({"type": "user_text", "text": "How do I mute you?"})
+        wire.until("segment_end", turn=2, seg=0)
+        stt.emit(final("stop listening", 0.1, 0.9))  # the speakers' echo of Wren's own line
+        assert not [m for m in wire.quiet(0.5) if m["type"] in ("mic", "interrupt")]
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_an_answer_split_by_a_pause_before_stop_listening_does_not_mute():
+    # Checkpoint review 2, finding 3: "not in an answer", and the owner pauses mid-sentence.
+    chat = FakeChat([OPENING, ["never said"], ["That's a good habit."]], hang_before={1})
+    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    try:
+        send_audio(ws, stt, LOUD, 0.3)
+        send_silence(ws, stt, 0.4)
+        stt.emit(final("When the office gets loud, I just learned to", 0.1, 0.7))
+        wire.until("user_turn", turn=2)
+        for _ in range(15):  # they go on after a thinking pause
+            ws.send_bytes(LOUD)
+        wire.until("reply_end", turn=2, outcome="continued")
+        stt.emit(final("stop listening.", 1.0, 1.4))
+        user, seen = wire.until("user_turn", turn=3)
+        assert not [m for m in seen if m["type"] == "mic"], "a false mute"
+        assert user["text"] == "When the office gets loud, I just learned to stop listening."
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_stop_listening_after_a_finished_sentence_still_mutes():
+    chat = FakeChat([OPENING, ["never said"]], hang_before={1})
+    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    try:
+        send_audio(ws, stt, LOUD, 0.3)
+        send_silence(ws, stt, 0.4)
+        stt.emit(final("I have a screen on Thursday.", 0.1, 0.7))
+        wire.until("user_turn", turn=2)
+        for _ in range(15):
+            ws.send_bytes(LOUD)
+        wire.until("reply_end", turn=2, outcome="continued")
+        stt.emit(final("Stop listening.", 1.0, 1.4))
+        wire.until("mic", timeout=2)
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_a_merge_on_a_commit_records_no_pause_it_cant_time():
+    # Checkpoint review 2, finding 4: from a commit, the time since their last word includes the new words.
+    chat = FakeChat([OPENING, ["never said"], ["Got it."]], hang_before={1})
+    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    try:
+        send_audio(ws, stt, LOUD, 0.3)
+        send_silence(ws, stt, 0.4)
+        stt.emit(final("Sprout moved my screen", 0.1, 0.7))
+        wire.until("user_turn", turn=2)
+        stt.emit(final("Okay.", 0.8, 1.0))
+        metrics, _ = wire.until("metrics", turn=3)
+        assert metrics["pauses_ms"] == []
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_words_held_before_a_tap_mute_dont_join_the_next_turn():
+    # Checkpoint review 2, finding 6.
+    chat = FakeChat([OPENING, ["Got it."]])
+    session, ws, wire, ready, connections, rt = reconnecting_session(chat)
+    try:
+        send_silence(ws, connections[0], 1.0)
+        connections[0].emit(final("I was going to", 0.1, 0.9, speech_final=False))  # held for the rest
+        wire.quiet(0.1)
+        ws.send_json({"type": "mic", "on": False})
+        wire.until("voice", available=False, reason="muted", timeout=2)
+        ws.send_json({"type": "mic", "on": True})
+        wire.until("voice", available=True, timeout=2)
+        say(ws, connections[-1], "My screen moved to Monday.")
+        user, _ = wire.until("user_turn", turn=2)
+        assert user["text"] == "My screen moved to Monday."
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_words_held_when_hearing_drops_dont_join_the_next_turn():
+    chat = FakeChat([OPENING, ["Got it."]])
+    session, ws, wire, ready, connections, rt = reconnecting_session(chat)
+    try:
+        send_silence(ws, connections[0], 1.0)
+        connections[0].emit(final("I was going to", 0.1, 0.9, speech_final=False))
+        connections[0].emit(None)  # Deepgram hangs up
+        wire.until("voice", available=False, reason="stt_closed", timeout=2)
+        wire.until("voice", available=True, timeout=3)  # the retry, a second later
+        say(ws, connections[-1], "My screen moved to Monday.")
+        user, _ = wire.until("user_turn", turn=2)
+        assert user["text"] == "My screen moved to Monday."
+    finally:
+        session.__exit__(None, None, None)
+
+
 def test_a_merged_turn_records_the_pause_it_absorbed():
     chat = FakeChat([OPENING, ["never said"], ["Monday it is."]], hang_before={1})
     session, ws, wire, ready, stt, rt = speaking_session(chat)

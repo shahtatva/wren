@@ -44,6 +44,16 @@ def test_summary_groups_voice_turns_by_mode_and_skips_turns_without_audio():
     assert rows["mock voice"]["endpoint_p50"] == 1050
 
 
+def test_summary_leaves_out_the_mute_line():
+    # Checkpoint review 2, finding 7: the fixed line has no model call, so it would flatter the figures.
+    records = [
+        {"mode": "checkin", "input": "voice", "ttfa_ms": 1300},
+        {"mode": "checkin", "input": "voice", "ttfa_ms": 200, "switch": "mute"},
+    ]
+    rows = {row["group"]: row for row in summarize(records)}
+    assert rows["checkin voice"]["turns"] == 1 and rows["checkin voice"]["ttfa_p50"] == 1300
+
+
 def test_summary_reports_how_long_ready_replies_waited_at_the_gate():
     records = [
         {"mode": "mock", "input": "voice", "ttfa_ms": 2050, "gate_wait_ms": 900},

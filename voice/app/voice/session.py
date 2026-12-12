@@ -313,6 +313,7 @@ class VoiceSession:
             return
         self.stt = stt
         self.timeline.reset()
+        self.endpoint.clear()  # words held from the last stream end there: its clock is gone with it
         self.vad = EnergyVad(self.rt.tuning.vad_silence_ms)
         self._last_speech = self._last_audio = clock.now()
         self._spawn(self._read_stt(stt))
@@ -435,7 +436,11 @@ class VoiceSession:
                 self._prefix_deadline = now + PREFIX_GRACE_S
 
     async def _on_stt(self, event: SttEvent) -> None:
-        if not self.mic_on:  # muted: words Deepgram is still finishing from before are dropped too
+        if not self.mic_on:
+            # Muted: words Deepgram is still finishing from before the mute are dropped, except a crisis. It
+            # lands about a second after it was said, so after a quick tap, and it must never be dropped.
+            if isinstance(event, Transcript) and event.is_final and step_out_reason(event.text) == "crisis":
+                await self._start_reply(event.text.strip(), "voice", speech_end=self.timeline.arrival_of(event.end))
             return
         now = clock.now()
         if isinstance(event, SpeechStarted):
@@ -454,9 +459,12 @@ class VoiceSession:
         if text:
             self._last_speech = now
             if reply is not None and self.state in ("speaking", "paused"):
-                if not is_interruption(text, reply.full_text()):
+                # Asking Wren to stop listening counts like a crisis line: it needs no page pause, and one word
+                # ("Mute.") is enough. Wren's own words about muting, heard back from the speakers, aren't it.
+                control = wants_mute(text) and not is_echo(text, reply.full_text())
+                if not control and not is_interruption(text, reply.full_text()):
                     return  # echo of Wren, or a backchannel: never part of the user's turn
-                if self.state == "speaking" and step_out_reason(text) != "crisis":
+                if self.state == "speaking" and step_out_reason(text) != "crisis" and not control:
                     # Only the page's pause lets words in while Wren speaks: it heard voice clearly
                     # louder than the room's talkers. Without one, these are the room's. A crisis
                     # always gets through: it must never be dropped (CLAUDE.md, Wren's boundaries).
@@ -481,6 +489,16 @@ class VoiceSession:
         elif text:
             await self._send({"type": "stt", "text": self.endpoint.caption(), "final": event.is_final})
 
+    def _asks_to_mute(self, text: str, before: str) -> bool:
+        """These words ask Wren to stop listening, as their own message. After words of the same turn that sound
+        unfinished, they're the end of an answer instead ("I just learned to... stop listening."), unless the
+        whole thing is still a request ("Wren, um... stop listening")."""
+        if not wants_mute(text):
+            return False
+        if not before or not sounds_unfinished(before, mock=self._turn_mode == "mock"):
+            return True
+        return wants_mute(f"{before} {text}")
+
     def _take_prefix(self) -> tuple[str, float | None, list[int]]:
         """The words of a cancelled reply still waiting for the rest of the turn, when its speech ended and
         the pauses it absorbed. The prefix is cleared."""
@@ -489,13 +507,16 @@ class VoiceSession:
         return taken
 
     async def _commit(self, commit: Commit) -> None:
-        if wants_mute(commit.text):
+        reply = self.reply
+        thinking = reply is not None and not reply.finished and self.state == "thinking"
+        before = f"{self._prefix} {reply.user_text or ''}" if thinking else self._prefix  # the turn so far
+        if self._asks_to_mute(commit.text, before.strip()):
             await self._mute_on_request(commit.text, "voice", speech_end=self.timeline.arrival_of(commit.speech_end))
             return
-        reply = self.reply
-        if reply is not None and not reply.finished and self.state == "thinking":
+        if thinking:
             # Wren hasn't said a word of it: the owner went on, so their words join the turn (never _interrupt).
-            await self._continue(reply)
+            # When their voice came back isn't known here, so no pause is recorded.
+            await self._continue(reply, timed=False)
         prefix, _, pauses = self._take_prefix()
         text = f"{prefix} {commit.text}".strip()
         await self._start_reply(text, "voice", speech_end=self.timeline.arrival_of(commit.speech_end), pauses=pauses)
@@ -656,9 +677,10 @@ class VoiceSession:
             reply.task.cancel()
         await self._finish(reply, "interrupted", first={"type": "interrupt", "turn": reply.no})
 
-    async def _continue(self, reply: Reply, *, voice: bool = True) -> None:
-        """The user kept talking before Wren said anything: drop the reply, keep their words. `voice`: they
-        went on aloud, after a thinking pause the turn record keeps (typing isn't one)."""
+    async def _continue(self, reply: Reply, *, timed: bool = True) -> None:
+        """The user kept talking before Wren said anything: drop the reply, keep their words. `timed`: their
+        voice coming back is what ended it, now, so the turn record keeps how long they paused (not when
+        they typed, or when only their words arrived with a commit)."""
         if reply.finished:
             return
         if reply.task is not None and not reply.task.done():
@@ -667,7 +689,7 @@ class VoiceSession:
         if self._prefix_speech_end is None:
             self._prefix_speech_end = reply.timing.speech_end
         self._prefix_pauses.extend(reply.timing.pauses_ms)
-        if voice and reply.timing.speech_end is not None:
+        if timed and reply.timing.speech_end is not None:
             self._prefix_pauses.append(round((clock.now() - reply.timing.speech_end) * 1000))
         self._prefix_deadline = clock.now() + PREFIX_RESUME_S  # if no words follow, answer what they said
         await self._finish(reply, "continued")
@@ -795,7 +817,7 @@ class VoiceSession:
         reply = self.reply
         if reply is not None and not reply.finished:
             if self.state == "thinking":
-                await self._continue(reply, voice=False)
+                await self._continue(reply, timed=False)
             else:
                 await self._interrupt(reply)
         self.endpoint.clear()
@@ -848,6 +870,8 @@ class VoiceSession:
 
     async def _on_mic(self, on: bool) -> None:
         self.mic_on = on
+        if not on:
+            self.endpoint.clear()  # what it held mustn't join the first thing they say after unmuting
         if on and self.stt is None and not self._closing:
             await self._connect_stt()
             if self.stt is not None:
