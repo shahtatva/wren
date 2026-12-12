@@ -83,6 +83,52 @@ The eval never records usage, so `nightly` shows the drop rule's worst case: a u
 - Re-judging only groups that changed since the last night. Each night judges every group again, which costs one call per user.
 - A follow-up's `asked` state doesn't reset when the owner edits that interview's date on "What Wren knows".
 
+## Changes after the build review
+
+A fresh reviewer read Tasks 1–4. These fixes followed:
+
+- **A memory that replaced others is never dropped.** Dropping one deletes every older version that leads to it, or else those versions would turn current again. That would have let a merge of two memories from before usage tracking, or a minor correction that superseded an important fact, take the protected memories with it. `MemoryRow.replaced` marks these, and the write checks it again.
+- **"Talked about since" for follow-ups is computed in Python**, with the app's company match (`mock.same_company`: whole words, case and punctuation ignored), so "Velloway" counts for "Velloway Analytics".
+  - For an interview with no time, a talk later that same day counts.
+  - A follow-up already marked due that the user talks about before the opener asks is settled as `asked`.
+- **A use stamp that fails never costs the turn its save.** The stamps run in a savepoint. A stamp can wait behind the nightly job's row locks past the live statement timeout.
+- **The opener line for a due follow-up** is now "They had this. It hasn't come up since:". The old line, "Since your last session", is false for an interview from before the last session, and that's the case this change adds. The other line is unchanged. In the opener samples, the follow-up asked about Velloway in one question in 3 of 3 runs, and 0 of 21 openers were flagged.
+- **Groups are sorted by when each memory was said, never by id.** The model reads each story in order, and the prompt is the same on every eval run, since E4 caches judgements by their prompt.
+
 ## Results
 
-(Filled in after the threshold calibration and the E4 run.)
+### Threshold
+
+Measured on E1's atomic memories at 075a2ec. True pairs are memories of one kind that cite the same eval fact (duplicates), or a fact and the fact that supersedes it.
+
+| Pairs | Count | Similarity |
+| --- | --- | --- |
+| Duplicates | 16 | min 0.661, median 0.849 |
+| Supersedes | 9 | 0.741 to 0.881 |
+| Unrelated, same kind | 625 | median 0.689, 95th percentile 0.812, 99th 0.862, max 0.913 |
+
+| Threshold | Supersedes caught | Duplicates caught | Unrelated pairs over it | Groups (largest) | Too big |
+| --- | --- | --- | --- | --- | --- |
+| 0.75 | 7 of 9 | 12 of 16 | 118 | 16 (8) | 4 |
+| **0.80** | **6 of 9** | **12 of 16** | **45** | **27 (7)** | **0** |
+| 0.85 | 2 of 9 | 8 of 16 | 9 | 13 (4) | 0 |
+
+The weakest true pairs sit below the 95th percentile of unrelated ones, so no threshold separates them cleanly. `SIMILARITY` stays at 0.80, the highest value that still catches most true pairs with no group too big to send. At 0.75, four groups pass `MAX_GROUP` and are skipped entirely.
+
+### On the owner's account (dry run, 2026-12-12)
+
+One user, 15 memories, one group of 3 at 0.80. Gemini proposed no change, and nothing qualified for a drop. Follow-ups weren't checked, because the migration isn't pushed yet. The first call met a Gemini server error, which is why the judge now tries once more after 30 seconds.
+
+### E4
+
+(Filled in after the run.)
+
+## Deploy
+
+Order matters:
+
+1. **Push the migration first:** `npx supabase@2.121.0 db push --db-url "$DATABASE_URL"`. The live opener reads `pipeline.followup` at every session start, so master must not reach Render before the column exists.
+2. **Set `USAGE_TRACKING_SHIPPED`** (`voice/app/voice/tuning.py`) to the day master is pushed, or later. A memory created before replies stamp their use must never count as unused.
+3. **Push master.** Render redeploys `voice/`, and replies start stamping use.
+4. **Add the repo secrets** `DATABASE_URL` and `GEMINI_API_KEY`. The nightly run is a dry run.
+5. **After a `--show` dry run** that looks right, set the repo variable `COMPACTION_APPLY` to `1`.
