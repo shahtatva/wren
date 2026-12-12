@@ -1,0 +1,88 @@
+# Nightly compaction design
+
+Approved by the owner on 2026-12-12 · For CLAUDE.md "Memory design", Compaction, and spec.md's deferred "Nightly compaction, E4" · Rules: [CLAUDE.md](../../../CLAUDE.md), the memory-evals and wren-voice skills
+
+## Why
+
+Session-end extraction now writes memories after every live talk. Nothing ever tidies them up. A story told twice is stored twice. "The screen moved to Friday" sits next to "the screen is Thursday". A pile of minor details accumulates. Both duplicates and old facts take up retrieval's top 8 and push useful memories out. Compaction is the memory design's answer: merge near-duplicates, let newer facts supersede older ones, turn past interview dates into "how did it go?" prompts, and drop low-value entries. E4 measures whether it pays off.
+
+## What the owner asked for
+
+- Cluster memories by embedding similarity. Merge near-duplicates with Gemini.
+- Mark older contradicting facts `superseded_by` the newer one.
+- Turn past interview dates into "how did it go?" prompts.
+- Drop low-importance entries that were never used.
+- Run nightly on a free scheduler. Dry run first.
+
+## The job, per user
+
+1. **Group.** One SQL query finds pairs of current memories of the same kind whose embedding cosine similarity is at least `SIMILARITY` (0.80 to start, calibrated on the eval set before E4 runs, and recorded below). Connected pairs form a group. A group larger than `MAX_GROUP` (8) is skipped and counted, never sent.
+2. **Judge.** One Gemini call per user covers all of that user's groups (prompt `voice/app/memory/prompts/compact.md`). For each group the model returns merges (members plus one merged text) and supersedes (old, new). Everything it doesn't mention is kept.
+3. **Check in code.** The model proposes, the code decides:
+   - Labels must exist and belong to the same group. A memory takes part in at most one action. The first action wins.
+   - A supersede holds only if the new memory was said strictly later than the old one (by its session's start). The same session, or an older "new" one, is refused.
+   - A merge needs two or more members and a non-empty text of at most 300 characters. The code sets the merged memory's fields: the members' kind, the highest importance, the union of entities and of source turns, the newest member's source session, and the latest `last_used_at`. The members get `superseded_by` set to the merged memory.
+4. **Drop.** A memory is deleted when all of these hold: importance 2 or lower, `last_used_at` is null, it was said 30 or more days ago, it was created after usage tracking shipped (`Tuning.usage_tracked_since`), and no action in this run touches it.
+5. **Follow-ups.** A current pipeline row becomes a "how did it go?" follow-up (`pipeline.followup = 'due'`) when its event has passed, at most 30 days back, its `followup` is still null, and no current memory from a session that started after the event names its company in `entities`.
+6. **Write.** With `--apply`, one transaction per user, run as that user so RLS applies. Each action first re-reads its memories with `for update`. If any of them is gone, superseded or has different text (the owner deleted or edited it on "What Wren knows", or extraction raced it), that action is skipped and counted. Merged texts are embedded before the transaction opens.
+
+History is kept. Merged and superseded rows stay, with `superseded_by` set, so "What Wren knows" shows only current rows and its delete removes the whole chain, as it does today. Only drops are permanent.
+
+## "Never used" needs usage
+
+Nothing writes `memories.last_used_at` today. From this change on, a reply records the ids of the memories retrieval put in its context (`TurnTiming.memory_ids`). The save that already runs after every reply (`save_turns` → `Memory.append`) stamps `last_used_at = now()` on them in the same transaction. That save runs after the reply, so it adds nothing before the first audio. Memories created before this ships never qualify for a drop, because their usage is unknown.
+
+## How "how did it go?" reaches the user
+
+The opener already asks about a pipeline event that happened since the last session, at most 7 days back. It now also takes rows marked `due`, at any age, and leads with the latest of either. Whichever row it leads with is marked `asked` in the same save that stamps memory use, so nothing is asked twice, and compaction never marks an asked row. This covers what the 7-day rule misses: a user away for more than a week, and the second of two interviews that both happened since the last session. The opener's wording, check and fixed line don't change.
+
+Schema: one migration adds `pipeline.followup text check (followup in ('due', 'asked'))`. RLS and grants are unchanged.
+
+## Dry run, and where it runs
+
+`python -m app.tools.compact` from `voice/`:
+
+| Flag | What it does |
+| --- | --- |
+| (none) | Dry run. Calls Gemini to see what it would merge, writes nothing, prints counts per user |
+| `--show` | Dry run that also prints each proposed change with memory text, for the owner's own terminal. Refused when the `CI` env var is set |
+| `--apply` | Writes |
+
+Output never contains memory text or user ids, except under `--show`. Users are numbered 1, 2, 3 in the order they're processed. An error prints its type, never its message, because a validation error can echo the model's output. The exit code is 1 when any user failed or was rate-limited, so the Actions tab shows a red run.
+
+**Scheduler: GitHub Actions**, `.github/workflows/compaction.yml`, cron `17 8 * * *` (2:17 am Chicago in winter, 3:17 am in summer), plus a manual run with an "apply" checkbox. It runs the same Python that E4 measures. Supabase's scheduler would need the job rewritten for Edge Functions. A nightly query also keeps the Free Supabase project from pausing after a week idle.
+
+- A scheduled run is a dry run unless the repo variable `COMPACTION_APPLY` is `1`. A manual run applies only when its checkbox is ticked.
+- Secrets: `DATABASE_URL` (the session pooler string, which GitHub's IPv4 runners can reach) and `GEMINI_API_KEY`. The model ids sit in the workflow file, and a test keeps them equal to `voice/.env.example`.
+- The repo is public, so the logs are public too. The counts-only output above exists for this reason.
+- GitHub disables scheduled workflows after 60 days with no commits to the repo.
+
+**Model:** `GEMINI_COMPACT_MODEL`, empty means `GEMINI_FLASH_MODEL`. One call per user per night, from Flash's 20 a day that extraction also uses. A user with no groups costs no call.
+
+## Boundaries
+
+- The compaction prompt follows wren-voice's rules for background prompts. A merged memory keeps the user's own words for feelings, uses no clinical labels, adds nothing the members don't say, and stays in the third person ("The user ..."), since "What Wren knows" shows it.
+- The job only ever sees memories that passed extraction's crisis filter, so it can't merge crisis content into an everyday memory.
+- Deleted stays deleted. The job never recreates a row the owner removed, and a skipped action writes nothing.
+
+## Evals: E4
+
+E4 gets three arms. Each loads the eval set with atomic storage under its own user ids:
+
+| Variant | What runs |
+| --- | --- |
+| `none` | No compaction (equal to E1 atomic) |
+| `merge` | Group, judge and apply after each eval day, without drops |
+| `nightly` | As `merge`, plus a final run 31 days after the last session with drops on |
+
+The eval never records usage, so `nightly` shows the drop rule's worst case: a user who comes back a month later. Follow-ups touch pipeline rows, not memories, so E4 doesn't cover them. The eval schema has no pipeline table. Metrics: recall@5, stale-fact rate, tokens per turn and latency as usual. The memory count after the last night goes into the row's `change` text, since results.csv has no column for it. Judge calls are cached in `evals/.cache/compact/`. The first run may take two days of Flash's free quota.
+
+## Not in this change
+
+- Vibe decay, and the `stories` table.
+- Re-judging only groups that changed since the last night. Each night judges every group again, which costs one call per user.
+- A follow-up's `asked` state doesn't reset when the owner edits that interview's date on "What Wren knows".
+
+## Results
+
+(Filled in after the threshold calibration and the E4 run.)
