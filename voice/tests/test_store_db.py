@@ -798,3 +798,23 @@ def test_mark_asked_sets_asked_on_the_users_own_row_only(db):
         mark_asked(conn, a, str(theirs))
         mark_asked(conn, a, None)  # nothing asked: no query
     assert _followup(conn, mine) == "asked" and _followup(conn, theirs) is None
+
+
+def test_a_session_still_opens_and_saves_before_the_followup_migration_lands(db):
+    # If master reaches Render before the migration, sessions must still load their background and save turns.
+    from app.memory.types import Used
+
+    conn, a, _ = db
+    row = _interview(conn, a, 1)
+    conn.execute("alter table public.pipeline drop column followup")
+    now = datetime(2026, 11, 2, 18, tzinfo=UTC)
+    with as_user(conn, a):
+        background = load_background(conn, a, "UTC", now, now, Tuning())
+        session_id = start_session(conn, a, "checkin", now)
+    assert [entry.company for entry in background.recent] == ["Sprout Social"] and background.followups == ()
+    memory = PostgresMemory(None)
+    memory._run = lambda work: work(conn)
+    turn = {"id": f"{session_id}:t01", "speaker": "wren", "text": "How did the Sprout screen go?"}
+    asyncio.run(memory.append(str(session_id), a, [turn], Used((), str(row))))
+    with as_user(conn, a):
+        assert [t["id"] for t in load_transcript(conn, session_id)[2]] == [turn["id"]]

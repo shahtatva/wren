@@ -320,10 +320,13 @@ def pipeline_between(
     conn: psycopg.Connection, user_id: UUID, start: date, end: date, *, due: bool = False, schema: str = "public"
 ) -> list[PipelineEntry]:
     """Current pipeline rows with a date from start to end, inclusive, and with due, also every current row marked
-    as a follow-up (followup = 'due'), whatever its date. Superseded rows are history."""
+    as a follow-up (followup = 'due'), whatever its date. Superseded rows are history. followup is read through
+    to_jsonb, so a database without that column yet (code deployed before its migration) reads it as null instead
+    of failing every session start."""
     query = sql.SQL(
-        "select company, role, stage, next_date, next_time, notes, id::text, followup from {} "
-        "where user_id = %s and superseded_by is null and (next_date between %s and %s or (%s and followup = 'due')) "
+        "select company, role, stage, next_date, next_time, notes, id::text, to_jsonb(p) ->> 'followup' from {} p "
+        "where user_id = %s and superseded_by is null"
+        " and (next_date between %s and %s or (%s and to_jsonb(p) ->> 'followup' = 'due')) "
         "order by next_date, next_time nulls last, company"
     ).format(sql.Identifier(schema, "pipeline"))
     return [PipelineEntry(*row) for row in conn.execute(query, (user_id, start, end, due)).fetchall()]
