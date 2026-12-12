@@ -131,6 +131,10 @@ class ConversationRegistry:
     def put(self, convo: Conversation) -> None:
         self._conversations[convo.session_id] = convo
 
+    def ended_for(self, user_id: UUID) -> bool:
+        """Whether this user has a talk the page ended that's still here, waiting for extraction to take it."""
+        return any(c.user_id == user_id and c.ended and c.has_row for c in self._conversations.values())
+
     def take_over(self, now: float, after_s: float, off_after_s: float) -> list[Conversation]:
         """Remove and return the conversations that are over, for session-end extraction: no socket attached, no
         turn running, and the page ended it or it has been quiet for after_s. One that began with memory off has

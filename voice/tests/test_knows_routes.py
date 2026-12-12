@@ -81,7 +81,7 @@ def serve(memory=None, *, adult=True, host="203.0.113.9"):
                     headers["authorization"] = f"Bearer {token}"
                 return http.request(method, path, json=body, headers=headers)
 
-            yield SimpleNamespace(call=call, memory=memory)
+            yield SimpleNamespace(call=call, memory=memory, runtime=app.state.runtime)
     finally:
         app.state.runtime = None
 
@@ -259,3 +259,35 @@ def test_an_interview_edit_must_send_every_field_so_none_is_wiped_by_omission(mi
     with serve() as server:
         response = server.call("PATCH", f"/knows/pipeline/{INTERVIEW.id}", body)
     assert response.status_code == 422 and server.memory.calls == []
+
+
+# The talk page sends "end" and the knows page asks a moment later, before the session's end has reached the database
+# (the socket closes speech-to-text first). The server still knows: the conversation it holds, or the job's queue.
+
+def _talk_for(user, **fields):
+    from app.conversation import Conversation
+
+    return Conversation(session_id=str(uuid4()), user_id=user, mode="checkin", tz="UTC", **fields)
+
+
+def test_knows_is_saving_while_this_server_holds_the_users_ended_talk():
+    with serve() as server:
+        server.runtime.registry.put(_talk_for(uuid4(), ended=True))  # someone else's
+        server.runtime.registry.put(_talk_for(USER))  # still open
+        server.runtime.registry.put(_talk_for(USER, ended=True, has_row=False))  # memory off: nothing to save
+        assert server.call("GET", "/knows").json()["saving"] is False
+        server.runtime.registry.put(_talk_for(USER, ended=True))
+        assert server.call("GET", "/knows").json()["saving"] is True
+
+
+def test_knows_is_saving_while_the_job_has_the_users_session_queued():
+    from app.memory.session_end import ExtractionJob
+    from tests.test_session_end import FakeModels, FakeStore
+    from tests.voice_fakes import FAST
+
+    with serve() as server:
+        server.runtime.extraction = job = ExtractionJob(FakeStore(), FakeModels(), FAST)
+        job.queue(str(uuid4()), uuid4())  # someone else's
+        assert server.call("GET", "/knows").json()["saving"] is False
+        job.queue(str(uuid4()), USER)
+        assert server.call("GET", "/knows").json()["saving"] is True

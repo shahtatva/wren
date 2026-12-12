@@ -12,6 +12,7 @@ never logged.
 """
 
 import logging
+from dataclasses import replace
 from datetime import date, time
 from typing import Annotated
 from uuid import UUID
@@ -24,7 +25,7 @@ from app.auth_routes import NOT_SAVED
 from app.memory.live import Memory, MemoryOff
 from app.memory.types import InterviewFields, KnownInterview, KnownMemory, Knows, Profile, Source
 from app.routes import HTTP_STATUS, Refusal, admit
-from app.runtime import get_runtime
+from app.runtime import Runtime, get_runtime
 from app.voice.identity import bearer_token
 
 logger = logging.getLogger(__name__)
@@ -116,6 +117,14 @@ def _knows(knows: Knows) -> dict:
     }
 
 
+def _saving_here(runtime: Runtime, user_id: UUID) -> bool:
+    """Whether this server is still saving one of the user's talks: the page ended it and it's still held here, or the
+    extraction job has it queued. The page asks moments after "end", often before the session's end reaches the
+    database, which is all load_knows can see."""
+    job = runtime.extraction
+    return runtime.registry.ended_for(user_id) or (job is not None and job.pending_for(user_id))
+
+
 def _refuse(status: int, code: str, message: str) -> JSONResponse:
     return JSONResponse(status_code=status, content={"code": code, "message": message})
 
@@ -159,7 +168,10 @@ async def _answer(request: Request, name: str, work, *, write: bool = True) -> R
 @router.get("")
 async def read_knows(request: Request) -> Response:
     async def work(user_id, memory):
-        return _knows(await memory.knows(user_id))
+        knows = await memory.knows(user_id)
+        if not knows.saving and _saving_here(get_runtime(request.app), user_id):
+            knows = replace(knows, saving=True)
+        return _knows(knows)
 
     return await _answer(request, "read", work, write=False)
 

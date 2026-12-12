@@ -174,6 +174,10 @@ class ExtractionJob:
         if key not in self._set_aside and key not in self._queue:
             self._queue[key] = _Pending(key, user_id)
 
+    def pending_for(self, user_id: UUID) -> bool:
+        """Whether one of this user's sessions is queued: extracting, or waiting for a retry or a rate-limit pause."""
+        return any(item.user_id == user_id for item in self._queue.values())
+
     def wake(self) -> None:
         """Look now rather than at the next sweep: the page just ended a session."""
         self._woken.set()
