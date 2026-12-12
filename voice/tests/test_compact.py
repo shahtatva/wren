@@ -193,3 +193,24 @@ def test_judge_tries_once_more_after_a_server_error_and_never_after_a_rate_limit
     except errors.ClientError:
         pass
     assert waits == [compact.RETRY_AFTER_S]
+
+
+def test_the_prompt_is_the_same_whatever_the_ids(monkeypatch):
+    # Eval runs insert the same memories under new random ids each time, and cache the judgement by its prompt.
+    from app.memory import compact, store
+
+    def run(ids):
+        rows = [mem(ids[0], "The user cut churn by 15 percent.", day=7), mem(ids[1], "The user cut churn by 12 percent.", day=0),
+                mem(ids[2], "Velloway moved the screen to Friday.", kind="episode", day=3),
+                mem(ids[3], "Velloway's screen is on Thursday.", kind="episode", day=1)]
+        pairs = [(min(ids[0], ids[1]), max(ids[0], ids[1])), (min(ids[2], ids[3]), max(ids[2], ids[3]))]
+        monkeypatch.setattr(store, "compaction_memories", lambda conn, user_id, kinds, schema="public": rows)
+        monkeypatch.setattr(store, "similar_pairs", lambda conn, user_id, threshold, kinds, schema="public": pairs)
+        prompts = []
+        compact.compact_user(None, "u", now=DAY0, judge=lambda p: prompts.append(p) or Judgement(groups=[]), embed=None,
+                             apply=False, tracked_since=None, followups=False)
+        return prompts[0]
+
+    first, second = run(["a1", "a2", "a3", "a4"]), run(["z4", "b3", "c2", "a1"])
+    assert first == second
+    assert first.index("12 percent") < first.index("15 percent") < first.index("Thursday") < first.index("Friday")

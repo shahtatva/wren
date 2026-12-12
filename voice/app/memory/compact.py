@@ -219,6 +219,10 @@ def judge(prompt: str, settings: Settings, *, sleep: Callable[[float], None] = t
     return generate_json(prompt, Judgement, settings, model=model)
 
 
+def _said_order(row: MemoryRow) -> tuple:
+    return (row.said_at, row.kind, row.text, row.id)
+
+
 @dataclass(frozen=True)
 class UserReport:
     """One user's run, in counts only: what it proposed in a dry run, what it wrote with apply."""
@@ -255,7 +259,13 @@ def compact_user(
     rows = store.compaction_memories(conn, user_id, KINDS, schema=schema)
     by_id = {row.id: row for row in rows}
     ids, too_big = group_pairs(store.similar_pairs(conn, user_id, similarity, KINDS, schema=schema))
-    groups = [[by_id[i] for i in group if i in by_id] for group in ids]
+    # Oldest said first, within a group and across groups, so the model reads each story in order, and the prompt
+    # doesn't depend on ids (evals cache the judgement by its prompt, and their ids are new every run). A row that
+    # changed between the two reads leaves its group, and a group left with one member isn't sent.
+    groups = sorted(
+        (g for g in (sorted((by_id[i] for i in group if i in by_id), key=_said_order) for group in ids) if len(g) >= 2),
+        key=lambda g: _said_order(g[0]),
+    )
     merges: list[Merge] = []
     supersedes: list[Supersede] = []
     refused = 0
