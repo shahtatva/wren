@@ -175,7 +175,8 @@ def test_judge_tries_once_more_after_a_server_error_and_never_after_a_rate_limit
     calls, waits = [], []
     answers = [errors.ServerError(503, {"error": {"code": 503, "message": "overloaded"}}), Judgement(groups=[])]
 
-    def generate(prompt, schema, settings, model):
+    def generate(prompt, schema, settings, model, timeout_ms=None):
+        assert timeout_ms == compact.JUDGE_TIMEOUT_MS
         calls.append(model)
         answer = answers.pop(0)
         if isinstance(answer, Exception):

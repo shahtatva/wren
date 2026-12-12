@@ -34,6 +34,7 @@ DROP_MAX_IMPORTANCE = 2
 DROP_AFTER = timedelta(days=30)
 FOLLOWUP_WITHIN = timedelta(days=30)
 RETRY_AFTER_S = 30.0  # one more try after a Gemini server error
+JUDGE_TIMEOUT_MS = 180_000  # gemini-4-hydrogen took 41 s on a two-memory prompt; the client's default is 60 s
 ACTIVE_WITHIN = timedelta(days=7)  # a run compacts only users with a session this recent (the owner's call, 2026-12-12)
 
 
@@ -227,10 +228,10 @@ def judge(prompt: str, settings: Settings, *, sleep: Callable[[float], None] = t
     within the night's run, so that user waits for the next night."""
     model = settings.gemini_compact_model or settings.gemini_flash_model
     try:
-        return generate_json(prompt, Judgement, settings, model=model)
+        return generate_json(prompt, Judgement, settings, model=model, timeout_ms=JUDGE_TIMEOUT_MS)
     except errors.ServerError:
         sleep(RETRY_AFTER_S)
-    return generate_json(prompt, Judgement, settings, model=model)
+    return generate_json(prompt, Judgement, settings, model=model, timeout_ms=JUDGE_TIMEOUT_MS)
 
 
 def followup_changes(

@@ -125,9 +125,28 @@ One user, 15 memories, one group of 3 at 0.80. Gemini proposed no change, and no
 
 ### E4
 
-**Not logged yet.** On 2026-12-12, Gemini Flash answered "503 high demand" and then 429 through every retry, so no run finished and nothing partial was logged. After that, the final review's prompt rewrite voided the three judgements that had been cached. About 33 judge calls remain, from the same 20 a day that live extraction uses, so the run takes about two days. Resume it from the repo root with `voice/.venv` active:
+**Not logged yet.** On 2026-12-12, Gemini Flash answered "503 high demand" and then 429 through every retry, so no run finished and nothing partial was logged. After that, the final review's prompt rewrite voided the three judgements that had been cached.
 
-    python -m evals.run --experiment E4 --change "compaction at SIMILARITY 0.80: merge = nightly merge and supersede after each eval day; nightly = merge plus drops 31 days after the last session (no usage recorded, worst case)"
+**Runbook.** The command is the same whoever runs it, and nothing needs to be built first.
+
+1. **Pick the judge model.** Use one model for the whole run, or the result mixes two models' judgements.
+   - The recommendation is `gemini-4-hydrogen`. It has its own free quota (5 a minute, 20 a day), so it doesn't compete with live extraction's 3.8 Flash. A probe on 2026-12-12 returned valid structured output in 41 s, and the judge now waits up to 180 s (`JUDGE_TIMEOUT_MS`).
+   - The alternative is 3.8 Flash: leave `GEMINI_COMPACT_MODEL` unset. That shares the 20 a day with extraction.
+2. **Make sure the tree is clean.** A dirty tree logs rows as `-dirty`. Commit or stash the owner's `web/.vercelignore` line around the run: `git stash push -- web/.vercelignore`, then afterwards `git stash pop`.
+3. **Run it** from the repo root with `voice/.venv` active:
+
+        GEMINI_COMPACT_MODEL=gemini-4-hydrogen python -m evals.run --experiment E4 --change "compaction on gemini-4-hydrogen at SIMILARITY 0.80: merge = merge and supersede after each eval day; nightly = merge plus drops 31 days after the last session (no usage recorded, worst case)"
+
+   It makes about 33 judge calls, so expect two days. When the day's quota runs out, the run stops and logs nothing. Every finished call is cached in `evals/.cache/compact/`, keyed by model and prompt, so the same command the next day carries on where it stopped.
+4. **When the rows land:**
+   - Compare each arm with E1 atomic at cab8a94 (recall@5 1.0, stale 0, 134.5 tokens), in the memory-evals table format.
+   - Fill in the memory counts from the change text.
+   - Commit `evals/results.csv` with this section filled in.
+5. **If it ran on Hydrogen and the result holds,** make Hydrogen the model the job runs with:
+   - `GEMINI_COMPACT_MODEL=gemini-4-hydrogen` in `voice/.env.example`
+   - the repo variable `GEMINI_COMPACT_MODEL` for the workflow
+
+   What runs should be what E4 measured.
 
 Read the result as a check that compaction does no harm, at a ceiling. E1 atomic already scores recall@5 1.0 and a stale-fact rate of 0, so E4 can only tie or regress on those two numbers. Its gain shows in the memory count. Scoring is by turns, and a merged memory cites every turn its members cited, so E4 can't tell when a merged text loses a gold detail. A text-level check would close that gap: a probe's gold names and numbers must appear in a top-5 memory's text. It changes what results.csv measures, so it's the owner's call.
 

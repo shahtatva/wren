@@ -67,3 +67,27 @@ def test_is_rate_limited_only_for_429():
     assert not llm.is_rate_limited(errors.ClientError(400, {"error": {"code": 400, "message": "bad", "status": "INVALID_ARGUMENT"}}))
     assert not llm.is_rate_limited(errors.ServerError(503, {"error": {"code": 503, "message": "busy", "status": "UNAVAILABLE"}}))
     assert not llm.is_rate_limited(RuntimeError("429"))
+
+
+def test_a_call_can_wait_longer_than_the_client_default(monkeypatch):
+    # Compaction's judge on a slow model (gemini-4-hydrogen took 41 s on a tiny prompt) needs more than 60 s.
+    from types import SimpleNamespace
+
+    from pydantic import BaseModel
+
+    from app.memory import llm
+
+    class Out(BaseModel):
+        ok: bool
+
+    seen = []
+
+    def generate_content(model, contents, config):
+        seen.append(config)
+        return SimpleNamespace(text='{"ok": true}')
+
+    monkeypatch.setattr(llm, "client", lambda settings: SimpleNamespace(models=SimpleNamespace(generate_content=generate_content)))
+    settings = SimpleNamespace(gemini_flash_model="flash")
+    assert llm.generate_json("p", Out, settings, timeout_ms=180_000).ok
+    assert llm.generate_json("p", Out, settings).ok
+    assert seen[0].http_options.timeout == 180_000 and seen[1].http_options is None
