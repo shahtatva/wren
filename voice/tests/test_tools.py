@@ -666,3 +666,20 @@ def test_compact_show_lists_follow_ups(capsys, monkeypatch):
     assert tool.main(["--show"], run=lambda apply: [(UserReport(followups=1, settled=1), plan)]) == 0
     out = capsys.readouterr().out
     assert "follow-up: Velloway Analytics (2026-11-10)" in out and "settled: Corvid Labs (2026-11-10)" in out
+
+
+def test_a_run_compacts_only_users_active_in_the_last_week(monkeypatch):
+    import contextlib
+    from datetime import datetime, timedelta, timezone
+
+    from app.memory import store
+    from app.tools import compact as tool
+
+    asked = []
+    monkeypatch.setattr(tool, "load_job_settings", lambda: type("S", (), {"database_url": "db"})())
+    monkeypatch.setattr(store, "connect", lambda url, **kwargs: contextlib.nullcontext("conn"))
+    monkeypatch.setattr(store, "compaction_users", lambda conn, active_since=None, schema="public": asked.append(active_since) or [])
+    before = datetime.now(timezone.utc)
+    assert tool.run_all(False) == []
+    (since,) = asked
+    assert before - timedelta(days=7, seconds=5) <= since <= datetime.now(timezone.utc) - timedelta(days=7)

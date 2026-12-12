@@ -27,9 +27,10 @@ def test_the_workflow_uses_the_same_models_as_the_app():
         assert _value(text, name) == _example(name), name
 
 
-def test_the_workflow_runs_nightly_and_by_hand_reading_only():
+def test_the_workflow_runs_twice_a_week_and_by_hand_reading_only():
+    # Monday and Thursday nights, so runs are three or four nights apart (the owner's call, 2026-12-12).
     text = WORKFLOW.read_text(encoding="utf-8")
-    assert re.search(r"""cron:\s*["']17 8 \* \* \*["']""", text)
+    assert re.search(r"""cron:\s*["']17 8 \* \* 1,4["']""", text)
     assert "workflow_dispatch:" in text
     assert re.search(r"permissions:\s*\n\s*contents:\s*read", text)
     assert "${{ secrets.DATABASE_URL }}" in text and "${{ secrets.GEMINI_API_KEY }}" in text

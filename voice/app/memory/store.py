@@ -649,13 +649,25 @@ def reopen_session(conn: psycopg.Connection, session_id: UUID, *, schema: str = 
 # --- Compaction (app/memory/compact.py). The job reads as the owner, filtering by user, and writes inside as_user(). ---
 
 
-def compaction_users(conn: psycopg.Connection, *, schema: str = "public") -> list[UUID]:
-    """Users with at least one current memory or current pipeline row (follow-ups come from the pipeline), in id order."""
+def compaction_users(
+    conn: psycopg.Connection, *, active_since: datetime | None = None, schema: str = "public"
+) -> list[UUID]:
+    """Users with at least one current memory or current pipeline row (follow-ups come from the pipeline), in id order.
+    With active_since, only those with a session started since then where they said something: compaction isn't
+    spent on people who stopped using Wren."""
     query = sql.SQL(
-        "select user_id from {} where superseded_by is null union select user_id from {} where superseded_by is null"
+        "select user_id from (select user_id from {memories} where superseded_by is null"
+        " union select user_id from {pipeline} where superseded_by is null) u"
+        " where %(since)s::timestamptz is null or exists ("
+        "  select 1 from {sessions} s where s.user_id = u.user_id and s.started_at >= %(since)s"
+        "  and s.transcript @> '[{{\"speaker\": \"user\"}}]'::jsonb"
+        " )"
         " order by user_id"
-    ).format(sql.Identifier(schema, "memories"), sql.Identifier(schema, "pipeline"))
-    return [row[0] for row in conn.execute(query).fetchall()]
+    ).format(
+        memories=sql.Identifier(schema, "memories"), pipeline=sql.Identifier(schema, "pipeline"),
+        sessions=sql.Identifier(schema, "sessions"),
+    )
+    return [row[0] for row in conn.execute(query, {"since": active_since}).fetchall()]
 
 
 def compaction_memories(conn: psycopg.Connection, user_id: UUID, kinds: Sequence[str], *, schema: str = "public") -> list[MemoryRow]:

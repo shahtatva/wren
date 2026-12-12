@@ -1,19 +1,20 @@
-# Nightly memory compaction. Design: docs/superpowers/specs/2026-12-12-compaction-design.md.
+# Memory compaction, twice a week. Design: docs/superpowers/specs/2026-12-12-compaction-design.md.
 #
-# It runs voice/app/tools/compact.py, the same code E4 measures. A scheduled run is a dry run until the repo variable
-# COMPACTION_APPLY is 1. A manual run (Actions > Nightly memory compaction > Run workflow) applies only when its
-# "apply" box is ticked. Secrets: DATABASE_URL (the Supabase session pooler string, which these IPv4 runners can
+# It runs voice/app/tools/compact.py, the same code E4 measures, for users who used Wren in the last seven days.
+# A scheduled run is a dry run until the repo variable COMPACTION_APPLY is 1. A manual run (Actions > Memory
+# compaction > Run workflow) applies only when its "apply" box is ticked. Secrets: DATABASE_URL (the Supabase session pooler string, which these IPv4 runners can
 # reach) and GEMINI_API_KEY. The optional variable GEMINI_COMPACT_MODEL picks another Gemini model.
 #
 # This repo is public, so these logs are too. The tool prints counts only: never memory text, user ids or error
 # messages. Never pass it the flag that shows memory text. GitHub turns off scheduled workflows after 60 days with
 # no commits to the repo.
 
-name: Nightly memory compaction
+name: Memory compaction
 
 on:
   schedule:
-    - cron: "17 8 * * *" # 2:17 am Chicago in winter (CST), 3:17 am in summer
+    # Monday and Thursday at 2:17 am Chicago in winter (CST), 3:17 am in summer: three or four nights apart.
+    - cron: "17 8 * * 1,4"
   workflow_dispatch:
     inputs:
       apply:

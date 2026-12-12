@@ -34,6 +34,7 @@ DROP_MAX_IMPORTANCE = 2
 DROP_AFTER = timedelta(days=30)
 FOLLOWUP_WITHIN = timedelta(days=30)
 RETRY_AFTER_S = 30.0  # one more try after a Gemini server error
+ACTIVE_WITHIN = timedelta(days=7)  # a run compacts only users with a session this recent (the owner's call, 2026-12-12)
 
 
 def _distinct(values: Iterable[str], *, ignore_case: bool = False) -> tuple[str, ...]:

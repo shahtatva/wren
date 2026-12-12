@@ -305,3 +305,15 @@ def test_events_from_before_follow_ups_shipped_are_never_marked(db):
     now = datetime(2026, 10, 20, 18, tzinfo=UTC)
     assert followups(conn, a, now, since=datetime(2026, 10, 12, tzinfo=UTC)) == ([after], [])
     assert set(followups(conn, a, now)[0]) == {before, after}
+
+
+def test_compaction_users_can_be_limited_to_users_active_in_the_last_week(db):
+    # Compaction runs only for people who used Wren lately: a session with something they said.
+    conn, a, b = db
+    remember(conn, a, _session(conn, a, 8), "a's story", axis(0))
+    remember(conn, b, _session(conn, b, 8), "b's story", axis(1))
+    _talk_on(conn, a, 14, extracted=True)  # a talked on October 14
+    _session(conn, b, 14)  # b's session on the 14th has no user turn: Wren spoke, they never did
+    active = compaction_users(conn, active_since=datetime(2026, 10, 10, tzinfo=UTC))
+    assert a in active and b not in active
+    assert {a, b} <= set(compaction_users(conn))  # no limit: everyone with memories or interviews

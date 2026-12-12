@@ -12,7 +12,7 @@ Session-end extraction now writes memories after every live talk. Nothing ever t
 - Mark older contradicting facts `superseded_by` the newer one.
 - Turn past interview dates into "how did it go?" prompts.
 - Drop low-importance entries that were never used.
-- Run nightly on a free scheduler. Dry run first.
+- Run nightly on a free scheduler. Dry run first. (Later changed by the owner to twice a week, for users active in the last seven days.)
 
 ## The job, per user
 
@@ -50,7 +50,11 @@ Schema: one migration adds `pipeline.followup text check (followup in ('due', 'a
 
 Output never contains memory text or user ids, except under `--show`. Users are numbered 1, 2, 3 in the order they're processed. An error prints its type, never its message, because a validation error can echo the model's output. The exit code is 1 when any user failed or was rate-limited, so the Actions tab shows a red run.
 
-**Scheduler: GitHub Actions**, `.github/workflows/compaction.yml`, cron `17 8 * * *` (2:17 am Chicago in winter, 3:17 am in summer), plus a manual run with an "apply" checkbox. It runs the same Python that E4 measures. Supabase's scheduler would need the job rewritten for Edge Functions. A nightly query also keeps the Free Supabase project from pausing after a week idle.
+**Scheduler: GitHub Actions**, `.github/workflows/compaction.yml`, plus a manual run with an "apply" checkbox. It runs the same Python that E4 measures. Supabase's scheduler would need the job rewritten for Edge Functions. A run every few days also keeps the Free Supabase project from pausing after a week idle.
+
+**Cadence (the owner's change, 2026-12-12): twice a week, for active users only.** Cron `17 8 * * 1,4` runs Monday and Thursday at 2:17 am Chicago in winter, 3:17 am in summer. That's three or four nights apart, rather than every night. A run compacts only users with a session in the last seven days where they said something (`ACTIVE_WITHIN`), so no Gemini calls go on people who stopped using Wren.
+
+Follow-ups for a user who comes back after more than a week wait for the next run after their return. The opener's own seven-day rule still covers recent interviews in the meantime.
 
 - A scheduled run is a dry run unless the repo variable `COMPACTION_APPLY` is `1`. A manual run applies only when its checkbox is ticked.
 - Secrets: `DATABASE_URL` (the session pooler string, which GitHub's IPv4 runners can reach) and `GEMINI_API_KEY`. The model ids sit in the workflow file, and a test keeps them equal to `voice/.env.example`.
@@ -145,5 +149,5 @@ Order matters:
 1. **Push the migration first:** `npx supabase@2.121.0 db push --db-url "$DATABASE_URL"`. Sessions still open without the column, because the read tolerates its absence. Until it exists, though, the opener can't mark what it asked and the nightly job fails on it.
 2. **Set `USAGE_TRACKING_SHIPPED`** (`voice/app/voice/tuning.py`) to the day master is pushed, or later. A memory created before replies stamp their use must never count as unused.
 3. **Push master.** Render redeploys `voice/`, and replies start stamping use.
-4. **Add the repo secrets** `DATABASE_URL` and `GEMINI_API_KEY`. The nightly run is a dry run.
+4. **Add the repo secrets** `DATABASE_URL` and `GEMINI_API_KEY`. Scheduled runs are dry runs.
 5. **After a `--show` dry run** that looks right, set the repo variable `COMPACTION_APPLY` to `1`.
