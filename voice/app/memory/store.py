@@ -692,16 +692,17 @@ def similar_pairs(
 
 def followup_candidates(
     conn: psycopg.Connection, user_id: UUID, now: datetime, within: timedelta, *, schema: str = "public"
-) -> list[tuple[str, str, datetime, datetime, str | None]]:
+) -> list[tuple[str, str, datetime, datetime, str | None, datetime | None]]:
     """Current pipeline rows whose event has passed: unmarked ones within `within` of now, and every one marked due.
-    Each comes as (id, company, at, since, followup). at is when the event happened, its date and time in the
-    profile's zone (UTC with no profile), and one with no time counts as the end of its day, as the opener counts it.
-    since is when talk about it counts as news: the event's time, or the start of its day when it has no time (a
-    take-home handed in that evening)."""
+    Each comes as (id, company, at, since, followup, reported_at). at is when the event happened, its date and time
+    in the profile's zone (UTC with no profile), and one with no time counts as the end of its day, as the opener
+    counts it. since is when talk about it counts as news: the event's time, or the start of its day when it has no
+    time (a take-home handed in that evening). reported_at is when the session the row came from started."""
     query = sql.SQL(
         "with zone as (select coalesce((select timezone from {profiles} where user_id = %(user)s), 'UTC') as name),"
         " events as ("
         "  select p.id, p.company, p.followup,"
+        "   (select s.started_at from {sessions} s where s.id = p.source_session) as reported_at,"
         "   (p.next_date + coalesce(p.next_time, time '00:00')"
         "    + case when p.next_time is null then interval '1 day' else interval '0' end) at time zone zone.name as at,"
         "   (p.next_date + coalesce(p.next_time, time '00:00')) at time zone zone.name as since"
@@ -709,10 +710,13 @@ def followup_candidates(
         "  where p.user_id = %(user)s and p.superseded_by is null and p.next_date is not null"
         "   and (p.followup is null or p.followup = 'due')"
         " )"
-        " select id::text, company, at, since, followup from events"
+        " select id::text, company, at, since, followup, reported_at from events"
         " where at <= %(now)s and (followup = 'due' or at >= %(now)s - %(within)s)"
         " order by at, id"
-    ).format(profiles=sql.Identifier(schema, "profiles"), pipeline=sql.Identifier(schema, "pipeline"))
+    ).format(
+        profiles=sql.Identifier(schema, "profiles"), pipeline=sql.Identifier(schema, "pipeline"),
+        sessions=sql.Identifier(schema, "sessions"),
+    )
     return [tuple(row) for row in conn.execute(query, {"user": user_id, "now": now, "within": within}).fetchall()]
 
 
@@ -725,6 +729,16 @@ def mentions_after(
         " where m.user_id = %s and m.superseded_by is null and s.started_at > %s and cardinality(m.entities) > 0"
     ).format(memories=sql.Identifier(schema, "memories"), sessions=sql.Identifier(schema, "sessions"))
     return [(started, tuple(entities)) for started, entities in conn.execute(query, (user_id, after)).fetchall()]
+
+
+def unextracted_after(conn: psycopg.Connection, user_id: UUID, after: datetime, *, schema: str = "public") -> list[datetime]:
+    """When each of the user's sessions with a user turn that isn't extracted yet started, for those after `after`.
+    Until extraction has read them, nobody knows what was said there."""
+    query = sql.SQL(
+        "select started_at from {} where user_id = %s and extracted_at is null and started_at > %s"
+        " and transcript @> '[{{\"speaker\": \"user\"}}]'::jsonb"
+    ).format(sql.Identifier(schema, "sessions"))
+    return [row[0] for row in conn.execute(query, (user_id, after)).fetchall()]
 
 
 @dataclass(frozen=True)

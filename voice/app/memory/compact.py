@@ -92,6 +92,14 @@ class Supersede(NamedTuple):
     new: MemoryRow
 
 
+class FollowUp(NamedTuple):
+    """A pipeline row to mark as a "how did it go?" follow-up, or to settle: its id, company and when it happened."""
+
+    id: str
+    company: str
+    at: datetime
+
+
 @dataclass(frozen=True)
 class Plan:
     merges: tuple[Merge, ...] = ()
@@ -100,6 +108,8 @@ class Plan:
     groups: int = 0
     too_big: int = 0
     refused: int = 0  # actions the model proposed and the code refused
+    due: tuple[FollowUp, ...] = ()  # rows to mark as follow-ups
+    settled: tuple[FollowUp, ...] = ()  # due rows talked about since: marked asked
 
 
 class MergeJudgement(BaseModel):
@@ -222,21 +232,33 @@ def judge(prompt: str, settings: Settings, *, sleep: Callable[[float], None] = t
     return generate_json(prompt, Judgement, settings, model=model)
 
 
-def followup_changes(conn, user_id, now: datetime, *, schema: str = "public") -> tuple[list[str], list[str]]:
+def followup_changes(
+    conn, user_id, now: datetime, *, since: datetime | None = None, schema: str = "public"
+) -> tuple[list[FollowUp], list[FollowUp]]:
     """Which pipeline rows become "how did it go?" follow-ups (due), and which due ones were talked about since and
-    are settled (asked). Talked about means a current memory from a session after the event names the company, by
-    the app's company match: whole words, so "Velloway" counts for "Velloway Analytics"."""
+    are settled (asked).
+
+    Talked about: a current memory from a session after the event names the company, by the app's company match
+    (whole words, so "Velloway" counts for "Velloway Analytics"), or the row itself came from a session after the
+    event (extraction writes pipeline news to the pipeline, never to memories). A later session that isn't extracted
+    yet holds a row back: what was said there isn't known. An event before `since` (when this shipped) is never
+    marked, since the opener asked about recent events before then and nothing recorded it."""
     candidates = store.followup_candidates(conn, user_id, now, FOLLOWUP_WITHIN, schema=schema)
     if not candidates:
         return [], []
-    mentions = store.mentions_after(conn, user_id, min(since for _, _, _, since, _ in candidates), schema=schema)
+    first = min(after for _, _, _, after, _, _ in candidates)
+    mentions = store.mentions_after(conn, user_id, first, schema=schema)
+    pending = store.unextracted_after(conn, user_id, first, schema=schema)
     due, settled = [], []
-    for row_id, company, _, since, state in candidates:
-        talked = any(said > since and any(same_company(name, company) for name in names) for said, names in mentions)
-        if state is None and not talked:
-            due.append(row_id)
+    for row_id, company, at, after, state, reported_at in candidates:
+        talked = (reported_at is not None and reported_at > after) or any(
+            said > after and any(same_company(name, company) for name in names) for said, names in mentions
+        )
+        waiting = any(started > after for started in pending)
+        if state is None and not talked and not waiting and (since is None or at >= since):
+            due.append(FollowUp(row_id, company, at))
         elif state == "due" and talked:
-            settled.append(row_id)
+            settled.append(FollowUp(row_id, company, at))
     return due, settled
 
 
@@ -296,8 +318,8 @@ def compact_user(
         merges, supersedes, refused = plan_actions(groups, labels, judge(prompt))
     touched = {m.id for merge in merges for m in merge.members} | {m.id for pair in supersedes for m in pair}
     dropped = tuple(row for row in rows if drops and row.id not in touched and droppable(row, now, tracked_since))
-    due, settled = followup_changes(conn, user_id, now, schema=schema) if followups else ([], [])
-    plan = Plan(tuple(merges), tuple(supersedes), dropped, len(groups), too_big, refused)
+    due, settled = followup_changes(conn, user_id, now, since=tracked_since, schema=schema) if followups else ([], [])
+    plan = Plan(tuple(merges), tuple(supersedes), dropped, len(groups), too_big, refused, tuple(due), tuple(settled))
     report = UserReport(
         groups=len(groups), too_big=too_big, merges=len(merges), merged=sum(len(m.members) for m in merges),
         supersedes=len(supersedes), drops=len(dropped), followups=len(due), settled=len(settled), refused=refused,
@@ -306,7 +328,9 @@ def compact_user(
         return report, plan
     embeddings = embed([merge.text for merge in merges]) if merges else []
     with writing() if writing is not None else nullcontext():
-        counts = store.apply_compaction(conn, user_id, plan, embeddings, due, settled=settled, schema=schema)
+        counts = store.apply_compaction(
+            conn, user_id, plan, embeddings, [f.id for f in due], settled=[f.id for f in settled], schema=schema,
+        )
     return replace(
         report, merges=counts.merges, merged=counts.merged, supersedes=counts.supersedes, drops=counts.drops,
         followups=counts.followups, settled=counts.settled, skipped=counts.skipped,

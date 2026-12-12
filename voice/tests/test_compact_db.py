@@ -7,7 +7,13 @@ from datetime import date, datetime, time, timedelta, timezone
 import pytest
 
 from app.memory.compact import KINDS, GroupJudgement, Judgement, Merge, MergeJudgement, Plan, Supersede, compact_user
-from app.memory.compact import followup_changes as followups
+from app.memory.compact import followup_changes
+
+
+def followups(conn, user, now, **kwargs):
+    """followup_changes as ids: (due, settled)."""
+    due, settled = followup_changes(conn, user, now, **kwargs)
+    return [f.id for f in due], [f.id for f in settled]
 from app.memory.store import (
     apply_compaction,
     as_user,
@@ -16,6 +22,8 @@ from app.memory.store import (
     insert_memories,
     similar_pairs,
 )
+from psycopg.types.json import Jsonb
+
 from app.memory.types import ExtractedMemory
 from tests.test_store_db import _session, db  # noqa: F401  (db is the shared fixture)
 
@@ -258,3 +266,42 @@ def test_a_memory_the_owner_edited_is_never_dropped_as_unused(db):
         update_memory_text(conn, a, minor, "The user drinks oat milk lattes.", axis(8))
     row = row_of(conn, a, minor)
     assert row.last_used_at is not None and not droppable(row, datetime(2027, 1, 15, tzinfo=UTC), None)
+
+
+TALKED = [{"id": "x:t01", "speaker": "wren", "text": "Hi."}, {"id": "x:t02", "speaker": "user", "text": "It went fine."}]
+
+
+def _talk_on(conn, user, day, *, extracted):
+    query = ("insert into public.sessions (user_id, mode, started_at, transcript, extracted_at)"
+             " values (%s, 'checkin', %s, %s, %s) returning id")
+    started = datetime(2026, 10, day, 18, tzinfo=UTC)
+    return conn.execute(query, (user, started, Jsonb(TALKED), started if extracted else None)).fetchone()[0]
+
+
+def test_a_row_rewritten_after_its_event_is_reported_on_not_due(db):
+    # Extraction writes pipeline news to the pipeline, never to memories: a row from a later talk is the evidence.
+    conn, a, _ = db
+    later = _talk_on(conn, a, 12, extracted=True)
+    row = interview(conn, a, "Sprout Social", date(2026, 10, 10), time(14, 0))
+    conn.execute("update public.pipeline set source_session = %s where id = %s", (later, row))
+    assert followups(conn, a, datetime(2026, 10, 20, 18, tzinfo=UTC)) == ([], [])
+
+
+def test_a_later_session_not_yet_extracted_holds_a_follow_up_back(db):
+    conn, a, _ = db
+    row = interview(conn, a, "Sprout Social", date(2026, 10, 10), time(14, 0))
+    talk = _talk_on(conn, a, 12, extracted=False)  # extraction failed, was rate-limited or hasn't run
+    now = datetime(2026, 10, 20, 18, tzinfo=UTC)
+    assert followups(conn, a, now) == ([], [])
+    conn.execute("update public.sessions set extracted_at = now() where id = %s", (talk,))
+    assert followups(conn, a, now) == ([row], [])
+
+
+def test_events_from_before_follow_ups_shipped_are_never_marked(db):
+    # The opener asked about recent events before this shipped, and nothing recorded it.
+    conn, a, _ = db
+    before = interview(conn, a, "Velloway Analytics", date(2026, 10, 10), time(14, 0))
+    after = interview(conn, a, "Corvid Labs", date(2026, 10, 14), time(9, 0))
+    now = datetime(2026, 10, 20, 18, tzinfo=UTC)
+    assert followups(conn, a, now, since=datetime(2026, 10, 12, tzinfo=UTC)) == ([after], [])
+    assert set(followups(conn, a, now)[0]) == {before, after}

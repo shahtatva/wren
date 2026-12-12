@@ -652,3 +652,17 @@ def test_errors_print_their_type_never_their_message(capsys, monkeypatch):
     assert tool.main([], run=broken) == 1
     out = capsys.readouterr().out
     assert "ConnectionError" in out and "hunter2" not in out
+
+
+def test_compact_show_lists_follow_ups(capsys, monkeypatch):
+    from datetime import datetime, timezone
+
+    from app.memory.compact import FollowUp, Plan, UserReport
+    from app.tools import compact as tool
+
+    monkeypatch.delenv("CI", raising=False)
+    at = datetime(2026, 11, 10, 14, tzinfo=timezone.utc)
+    plan = Plan(due=(FollowUp("p1", "Velloway Analytics", at),), settled=(FollowUp("p2", "Corvid Labs", at),))
+    assert tool.main(["--show"], run=lambda apply: [(UserReport(followups=1, settled=1), plan)]) == 0
+    out = capsys.readouterr().out
+    assert "follow-up: Velloway Analytics (2026-11-10)" in out and "settled: Corvid Labs (2026-11-10)" in out

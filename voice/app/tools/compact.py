@@ -65,6 +65,8 @@ def _details(plan: Plan) -> list[str]:
         lines.append(f'  supersede ({old.kind}): "{old.text}" -> "{new.text}"')
     for memory in plan.drops:
         lines.append(f'  drop ({memory.kind}, importance {memory.importance}): "{memory.text}"')
+    lines += [f"  follow-up: {f.company} ({f.at:%Y-%m-%d})" for f in plan.due]
+    lines += [f"  settled: {f.company} ({f.at:%Y-%m-%d})" for f in plan.settled]
     return lines
 
 
