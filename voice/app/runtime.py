@@ -4,6 +4,7 @@ Built lazily on the first request, so importing the app (as the health check and
 do) needs no keys. Tests put their own Runtime on app.state.runtime.
 """
 
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -13,7 +14,7 @@ from uuid import UUID
 
 from app.auth import SupabaseAuth
 from app.chat import make_chat
-from app.config import VoiceSettings, load_settings, load_voice_settings
+from app.config import Settings, VoiceSettings, load_settings, load_voice_settings
 from app.conversation import ConversationRegistry
 from app.memory.live import Memory, MemoryProvider
 from app.memory.session_end import ExtractionJob
@@ -24,6 +25,7 @@ from app.voice.tts import AuraTts, Tts
 from app.voice.tuning import Tuning
 
 LOG_DIR = Path(__file__).resolve().parent.parent / "logs"
+logger = logging.getLogger(__name__)
 
 
 class Memories(Protocol):
@@ -48,6 +50,14 @@ class Runtime:
     extraction: ExtractionJob | None = None  # None: sessions aren't extracted when they end (tests)
 
 
+def extraction_for(settings: Settings, tuning: Tuning) -> ExtractionJob | None:
+    """The session-end extraction job, when this server is the one that runs it (WREN_EXTRACT_SESSIONS=1)."""
+    if not settings.extract_sessions:
+        logger.info("session-end extraction is off in this server (set WREN_EXTRACT_SESSIONS=1 to run it)")
+        return None
+    return ExtractionJob.build(settings, tuning)
+
+
 def build_runtime() -> Runtime:
     settings, voice, tuning = load_settings(), load_voice_settings(), Tuning()
 
@@ -66,7 +76,7 @@ def build_runtime() -> Runtime:
         ),
         turn_log=TurnLog(LOG_DIR / "turns.jsonl"),
         auth=SupabaseAuth(settings.supabase_url, settings.supabase_secret_key),
-        extraction=ExtractionJob.build(settings, tuning),
+        extraction=extraction_for(settings, tuning),
     )
 
 

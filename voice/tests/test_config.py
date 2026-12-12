@@ -47,3 +47,14 @@ def test_summary_model_is_optional(monkeypatch, no_env_file):
     assert config.load_settings().gemini_summary_model == "lite-model"
     # Settings built without it, as tests and tools do, still work.
     assert config.Settings("k", "flash", "embed", "groq", "rewrite", "db", "url", "secret").gemini_summary_model == ""
+
+
+def test_session_end_extraction_is_opt_in(monkeypatch, no_env_file):
+    # A local server shares the production database: it extracts only when asked to (WREN_EXTRACT_SESSIONS=1).
+    for name in NAMES:
+        monkeypatch.setenv(name, "x")
+    monkeypatch.delenv("WREN_EXTRACT_SESSIONS", raising=False)
+    assert config.load_settings().extract_sessions is False
+    for value, on in (("1", True), (" 1 ", True), ("0", False), ("yes", False), ("", False)):
+        monkeypatch.setenv("WREN_EXTRACT_SESSIONS", value)
+        assert config.load_settings().extract_sessions is on, value

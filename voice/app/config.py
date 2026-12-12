@@ -26,6 +26,9 @@ class Settings:
     supabase_url: str
     supabase_secret_key: str
     gemini_summary_model: str = ""  # the session summary's model. Empty: gemini_flash_model
+    # Run session-end extraction in this server. Off unless WREN_EXTRACT_SESSIONS=1: a local server shares the
+    # production database, and would extract real sessions (and test sessions) with whatever code is checked out.
+    extract_sessions: bool = False
 
 
 def _require(name: str) -> str:
@@ -47,6 +50,7 @@ def load_settings() -> Settings:
         supabase_url=_require("SUPABASE_URL"),
         supabase_secret_key=_require("SUPABASE_SECRET_KEY"),
         gemini_summary_model=os.environ.get("GEMINI_SUMMARY_MODEL", "").strip(),
+        extract_sessions=os.environ.get("WREN_EXTRACT_SESSIONS", "").strip() == "1",
     )
 
 

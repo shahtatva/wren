@@ -571,3 +571,14 @@ def test_a_kept_extraction_is_dropped_when_the_session_moved():
     clock.t += FAST.rate_limit_pause_s
     assert sweep(job).extracted == 1
     assert len(models.extract_calls) == 2 and len(models.extract_calls[1][0].turns) == 4
+
+
+def test_the_server_runs_the_job_only_when_extraction_is_switched_on(caplog):
+    from app.config import Settings
+    from app.runtime import extraction_for
+
+    off = Settings("k", "flash", "embed", "groq", "rewrite", "postgres://x", "https://x", "secret")
+    caplog.set_level(logging.INFO, logger="app.runtime")
+    assert extraction_for(off, FAST) is None
+    assert "WREN_EXTRACT_SESSIONS" in caplog.text
+    assert isinstance(extraction_for(replace(off, extract_sessions=True), FAST), ExtractionJob)  # connects lazily
