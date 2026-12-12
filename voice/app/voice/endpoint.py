@@ -89,6 +89,11 @@ class EndOfTurn:
         self._last_word_end: float | None = None
         self._deadline: float | None = None
 
+    @property
+    def last_word_end(self) -> float | None:
+        """Audio seconds where the last final it holds ended."""
+        return self._last_word_end
+
     def has_words(self) -> bool:
         return bool(self._finals or self._interim)
 

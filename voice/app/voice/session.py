@@ -77,6 +77,9 @@ PREFIX_GRACE_S = 0.5
 # How long a continued turn waits for words after the owner's voice came back before it's answered on its
 # own: it covers Nova-3's lag of about a second, and nothing else re-arms it if the sound was a cough.
 PREFIX_RESUME_S = 1.5
+# After a tap on Mute, how long speech-to-text stays open for Deepgram's finals for words said just before it:
+# they're dropped, unless one is a crisis, which must still reach Wren.
+MUTE_CLOSE_S = 1.5
 REPLY_FAILED = "I lost my train of thought. Could you say that again?"
 # What Wren says when the owner asks it to stop listening, in a mock too: a control breaks role (wren-voice).
 MUTED_LINE = "Okay, I've stopped listening. Tap Unmute to talk again, or type to me."
@@ -177,6 +180,7 @@ class VoiceSession:
         self._prefix_speech_end: float | None = None
         self._prefix_deadline: float | None = None
         self._prefix_pauses: list[int] = []  # how long the owner paused before each part of the prefix went on
+        self._muted_at = 0.0
         self._paused_at = 0.0
         self._recent_wren = ""  # Wren's last reply, for the echo tail after it ends
         self._recent_wren_until = 0.0
@@ -345,6 +349,7 @@ class VoiceSession:
         if self.stt is stt and not self._closing:
             self.stt = None
             await self._send({"type": "voice", "available": False, "reason": "stt_closed"})
+            await self._let_go_of_held_words()  # the stream that would have finished them is gone
             self._schedule_stt_retry()
 
     async def _close_stt(self, reason: str) -> None:
@@ -472,9 +477,9 @@ class VoiceSession:
                     return
                 await self._interrupt(reply)
             elif reply is not None and self.state == "thinking" and real_words(text):
-                if not self._heard_you(now):
+                if not self._heard_you(now) and step_out_reason(text) != "crisis":
                     logger.info("ignored words while Wren prepared a reply: not the owner's voice")
-                    return  # the room's talkers, not the owner going on
+                    return  # the room's talkers, not the owner going on. A crisis always gets through
                 await self._continue(reply)
             elif reply is not None and self.state == "thinking" and not self._heard_you(now):
                 # A "yeah" or "okay" with no voice of the owner's behind it is the room's. It mustn't become a
@@ -709,7 +714,7 @@ class VoiceSession:
             timing.barge_in_ms = None
         if outcome == "complete":
             heard = [(seg, seg.text) for seg in reply.segments]
-        elif outcome == "continued":  # dropped: their words carry on into their next turn
+        elif outcome == "continued" or not reply.shown:  # dropped, or never on the page: none of it was heard
             heard = []
         else:
             heard = reply.heard(clock.now())
@@ -836,14 +841,50 @@ class VoiceSession:
         """The owner asked Wren to stop listening (design section 8): stop any reply, turn the mic off and
         drop what it was holding, tell the page, then say so in one fixed line, with no model call. The mock,
         if one is on, stays where it is. Only the owner's tap turns the mic back on."""
-        if self.reply is not None and not self.reply.finished:
-            await self._interrupt(self.reply)
-        self.mic_on = False
+        reply = self.reply
+        # A crisis comes first: Wren's answer to one is never cut off, and one still waiting is answered.
+        answering_crisis = (
+            reply is not None and not reply.finished and reply.user_text is not None
+            and step_out_reason(reply.user_text) == "crisis"
+        )
+        if reply is not None and not reply.finished and not answering_crisis:
+            await self._interrupt(reply)
+        self.mic_on, self._muted_at = False, clock.now()
+        crisis = self._held_crisis()
         self.endpoint.clear()
-        self._save_prefix()
+        if crisis is None:
+            self._save_prefix()
         await self._send({"type": "mic", "on": False, "reason": "asked"})
-        await self._start_reply(text, kind, speech_end=speech_end, fixed=MUTED_LINE)
-        self.reply.timing.switch = "mute"
+        if crisis is not None:
+            await self._answer(crisis)
+        elif not answering_crisis:
+            await self._start_reply(text, kind, speech_end=speech_end, fixed=MUTED_LINE)
+            self.reply.timing.switch = "mute"
+
+    def _held_crisis(self) -> tuple[str, float | None] | None:
+        """The owner's words not answered yet, a waiting prefix and what the endpoint holds, when the crisis
+        pattern matches them, with when they ended. A mute or a lost connection must never drop those."""
+        held = self.endpoint.caption()
+        text = f"{self._prefix} {held}".strip()
+        if not text or step_out_reason(text) != "crisis":
+            return None
+        end = self.endpoint.last_word_end
+        return text, self.timeline.arrival_of(end) if held and end is not None else self._prefix_speech_end
+
+    async def _answer(self, held: tuple[str, float | None]) -> None:
+        """Answer held words now, as the owner's turn: a crisis skips the gate, and the mic stays as it is."""
+        self.endpoint.clear()
+        _, _, pauses = self._take_prefix()
+        text, speech_end = held
+        await self._start_reply(text, "voice", speech_end=speech_end, pauses=pauses)
+
+    async def _let_go_of_held_words(self) -> None:
+        """Hearing stopped (a tap on Mute, or speech-to-text gone) while the endpoint held words waiting for the
+        rest of the turn. They mustn't join what's said later, so they go, unless they're a crisis."""
+        if (crisis := self._held_crisis()) is not None:
+            await self._answer(crisis)
+        else:
+            self.endpoint.clear()
 
     async def _on_playback(self, msg: Playback) -> None:
         reply = self.reply
@@ -869,9 +910,15 @@ class VoiceSession:
         await self._send({"type": "resume", "turn": msg.turn})
 
     async def _on_mic(self, on: bool) -> None:
-        self.mic_on = on
-        if not on:
-            self.endpoint.clear()  # what it held mustn't join the first thing they say after unmuting
+        was_on, self.mic_on = self.mic_on, on
+        if not on and was_on:
+            self._muted_at = clock.now()
+            await self._let_go_of_held_words()
+            if (stt := self.stt) is not None:  # ask Deepgram for its finals now: a crisis among them gets through
+                await self._to_stt(stt, stt.finalize())
+        reply = self.reply
+        if on and reply is not None and not reply.finished and reply.fixed is not None:
+            await self._interrupt(reply)  # "I've stopped listening" mustn't go on once it isn't true
         if on and self.stt is None and not self._closing:
             await self._connect_stt()
             if self.stt is not None:
@@ -927,7 +974,8 @@ class VoiceSession:
             await self._finish(reply, "complete")
         if self.stt is not None:
             if self.state == "listening" and not self.mic_on:
-                await self._close_stt("muted")  # the page says Muted: no notice about pausing
+                if now - self._muted_at >= MUTE_CLOSE_S:  # after the finals for words said just before the tap
+                    await self._close_stt("muted")  # the page says Muted: no notice about pausing
             elif self.state == "listening" and now - self._last_speech >= tuning.idle_s:
                 await self._close_stt("idle")
             elif now - self._last_audio >= tuning.keepalive_s and now - self._last_keepalive >= tuning.keepalive_s:

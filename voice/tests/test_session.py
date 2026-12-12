@@ -931,6 +931,140 @@ def test_words_held_when_hearing_drops_dont_join_the_next_turn():
         session.__exit__(None, None, None)
 
 
+CRISIS_LINE = "I want to kill myself."
+CRISIS_REPLY = ["I'm really glad you told me."]
+
+
+def test_a_crisis_held_at_a_tap_mute_still_reaches_wren():
+    # Final review C1: the endpoint held the owner's words, waiting for the rest of the turn, when they tapped Mute.
+    chat = FakeChat([OPENING, CRISIS_REPLY])
+    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    try:
+        send_silence(ws, stt, 1.0)
+        stt.emit(final(CRISIS_LINE, 0.1, 0.9, speech_final=False))  # held for the rest of the turn
+        wire.quiet(0.1)
+        ws.send_json({"type": "mic", "on": False})
+        user, _ = wire.until("user_turn", turn=2, timeout=2)
+        assert user["text"] == CRISIS_LINE
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_a_crisis_held_when_hearing_drops_still_reaches_wren():
+    chat = FakeChat([OPENING, CRISIS_REPLY])
+    session, ws, wire, ready, connections, rt = reconnecting_session(chat)
+    try:
+        send_silence(ws, connections[0], 1.0)
+        connections[0].emit(final(CRISIS_LINE, 0.1, 0.9, speech_final=False))
+        connections[0].emit(None)  # Deepgram hangs up before the turn commits
+        user, _ = wire.until("user_turn", turn=2, timeout=2)
+        assert user["text"] == CRISIS_LINE
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_a_tap_mute_keeps_hearing_long_enough_for_the_last_words():
+    # Final review C1, related: closing speech-to-text at once lost the final for words said just before the tap.
+    chat = FakeChat([OPENING, CRISIS_REPLY])
+    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    try:
+        send_silence(ws, stt, 1.0)
+        ws.send_json({"type": "mic", "on": False})  # Wren is listening, and the owner taps Mute mid-sentence
+        wire.quiet(0.5)
+        assert stt.finalized >= 1, "the tap asks Deepgram for what it has"
+        stt.emit(final(CRISIS_LINE, 0.1, 0.9))  # its final, half a second later
+        user, _ = wire.until("user_turn", turn=2, timeout=2)
+        assert user["text"] == CRISIS_LINE
+        wire.until("voice", available=False, reason="muted", timeout=4)  # then it lets go
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_a_crisis_said_softly_while_a_reply_waits_at_its_gate_reaches_wren():
+    # Final review I2: the owner's voice wasn't clearly louder than the room, so the words were taken for the room's.
+    chat = FakeChat([OPENING, ["never said"], CRISIS_REPLY])
+    session, ws, wire, ready, stt, rt = speaking_session(chat, tuning=GATED)
+    try:
+        send_silence(ws, stt, 1.0)
+        stt.emit(final("I have a screen on Thursday.", 0.1, 0.9))  # waits at its 0.8 s gate
+        stt.emit(final(CRISIS_LINE, 1.0, 1.4))
+        user, _ = wire.until("user_turn", timeout=2)
+        assert CRISIS_LINE in user["text"]
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_closing_at_the_gate_saves_none_of_wrens_words_even_without_audio():
+    # Final review I1: with text-to-speech down, a segment with no audio counted as played while it waited.
+    memory = RecordingMemory()
+    chat = FakeChat([OPENING, ["Thursday works."]])
+    session, ws, wire, ready, stt, rt = speaking_session(
+        chat, memory=memory, tts=FakeTts(error=RuntimeError("aura down")), tuning=replace(FAST, **SLOW_GATES),
+    )
+    try:
+        send_silence(ws, stt, 1.0)
+        stt.emit(final("I have a screen on Thursday.", 0.1, 0.9))
+        wire.quiet(0.3)  # the reply is ready and waiting
+        ws.close()
+        _wait_for(lambda: memory.closed and len(memory.appended) > 1, seconds=3)
+        time.sleep(0.2)
+        assert [(t["speaker"], t["text"]) for t in memory.appended[1:]] == [("user", "I have a screen on Thursday.")]
+    finally:
+        try:
+            session.__exit__(None, None, None)
+        except Exception:
+            pass
+
+
+def test_unmuting_during_the_mute_line_stops_it():
+    # Final review minor 4: Wren went on saying "I've stopped listening" with the mic back on.
+    chat = FakeChat([OPENING])
+    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    try:
+        say(ws, stt, "Stop listening.")
+        wire.until("segment", turn=2)  # the line is going out, not yet played
+        ws.send_json({"type": "playback", "turn": 2, "seg": 0, "event": "start"})
+        ws.send_json({"type": "mic", "on": True})
+        wire.until("interrupt", turn=2, timeout=2)
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_stop_listening_never_cuts_off_an_answer_to_a_crisis():
+    chat = FakeChat([OPENING, ["I'm really glad you told me. ", "Please call nine eight eight."]], hang_after={1: 1})
+    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    try:
+        ws.send_json({"type": "user_text", "text": CRISIS_LINE})
+        wire.until("segment_end", turn=2, seg=0)
+        ws.send_json({"type": "user_text", "text": "stop listening"})
+        mic, seen = wire.until("mic", timeout=2)
+        assert mic["on"] is False
+        later = wire.quiet(0.5)
+        assert not [m for m in seen + later if m["type"] == "interrupt"]
+        assert not [m for m in later if m.get("text") == MUTED_LINE]
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_a_crisis_waiting_for_the_rest_of_the_turn_is_answered_when_they_ask_to_mute():
+    chat = FakeChat([OPENING, ["never said"], CRISIS_REPLY], hang_before={1})
+    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    try:
+        send_audio(ws, stt, LOUD, 0.3)
+        send_silence(ws, stt, 0.4)
+        stt.emit(final("I want to die.", 0.1, 0.7))
+        wire.until("user_turn", turn=2)
+        for _ in range(15):  # they go on
+            ws.send_bytes(LOUD)
+        wire.until("reply_end", turn=2, outcome="continued")
+        stt.emit(final("Stop listening.", 1.0, 1.4))
+        user, seen = wire.until("user_turn", turn=3, timeout=2)
+        assert user["text"] == "I want to die." and [m for m in seen if m["type"] == "mic"]
+        assert len(chat.calls) == 3  # Wren answers it, muted or not
+    finally:
+        session.__exit__(None, None, None)
+
+
 def test_a_merged_turn_records_the_pause_it_absorbed():
     chat = FakeChat([OPENING, ["never said"], ["Monday it is."]], hang_before={1})
     session, ws, wire, ready, stt, rt = speaking_session(chat)
