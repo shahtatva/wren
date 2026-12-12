@@ -268,3 +268,32 @@ def test_save_turns_passes_what_the_turn_used():
     asyncio.run(save_turns(memory, "s", USER, [record], 0.0, used=Used(("m1",), "p1")))
     asyncio.run(save_turns(memory, "s", USER, [record], 0.0))
     assert memory.used == [Used(("m1",), "p1"), Used()]
+
+
+class SavepointConn(LiveConn):
+    """A live connection whose nested transactions are savepoints: an error inside one undoes only that block."""
+
+    def __init__(self):
+        self.savepoints = 0
+
+    @contextlib.contextmanager
+    def transaction(self):
+        self.savepoints += 1
+        yield self
+
+
+def test_a_failed_stamp_never_costs_the_turns_their_save(monkeypatch):
+    # The stamps can wait on a row the nightly compaction holds, past the live statement timeout. The turns still land.
+    conn = SavepointConn()
+    connections(monkeypatch, conn)
+    saved = []
+    monkeypatch.setattr(store, "as_user", lambda c, user_id: contextlib.nullcontext(c))
+    monkeypatch.setattr(store, "append_turns", lambda c, session_id, turns: saved.extend(turns))
+
+    def stuck(*args, **kwargs):
+        raise psycopg.errors.QueryCanceled("canceling statement due to statement timeout")
+
+    monkeypatch.setattr(store, "mark_used", stuck)
+    turn = {"id": "s:t01", "speaker": "user", "text": "hi"}
+    asyncio.run(PostgresMemory(SETTINGS).append("aff96a67-de52-4634-8046-6753f2e54a1c", USER, [turn], Used(("m1",), None)))
+    assert saved == [turn] and conn.savepoints == 1

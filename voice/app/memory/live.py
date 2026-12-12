@@ -248,8 +248,14 @@ class PostgresMemory:
         def work(conn):
             with store.as_user(conn, user_id):
                 store.append_turns(conn, UUID(session_id), turns)
-                store.mark_used(conn, user_id, used.memories)
-                store.mark_asked(conn, user_id, used.asked)
+                # In a savepoint: a stamp that fails (waiting on a row the nightly compaction holds, past the
+                # statement timeout) costs only the stamp, never the turns.
+                try:
+                    with conn.transaction():
+                        store.mark_used(conn, user_id, used.memories)
+                        store.mark_asked(conn, user_id, used.asked)
+                except psycopg.Error as e:
+                    logger.warning("stamping what a turn used failed, its turns are saved: %s", type(e).__name__)
 
         await asyncio.to_thread(self._run, work)
 
