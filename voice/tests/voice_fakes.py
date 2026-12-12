@@ -37,7 +37,8 @@ FAST = Tuning(
     think_checkin_s=0.0, think_checkin_unfinished_s=0.0, think_mock_s=0.0, think_mock_unfinished_s=0.0,
     speak_checkin_s=0.0, speak_checkin_unfinished_s=0.0, speak_mock_s=0.0, speak_mock_unfinished_s=0.0,
 )
-FAST = replace(FAST, extract_after_s=0.2, sweep_s=0.05, extract_retry_s=0.1, rate_limit_pause_s=0.3)  # session-end extraction
+# Session-end extraction. No cutoff: the fixtures' sessions are dated before extraction shipped.
+FAST = replace(FAST, extract_after_s=0.2, sweep_s=0.05, extract_retry_s=0.1, rate_limit_pause_s=0.3, extract_since=None)
 SEGMENT_BYTES = 4800  # one fake TTS chunk: 2400 samples, 100 ms at 24 kHz
 
 

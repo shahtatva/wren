@@ -1,6 +1,11 @@
 """Timing knobs for the voice loop. Starting values come from the design; tune them with the bench."""
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
+
+# Session-end extraction shipped after this. The server never sweeps up a session that started earlier: the owner
+# picks those one by one with `python -m app.tools.extract_sessions --session ID` (their call, 2026-12-11).
+EXTRACTION_SHIPPED = datetime(2026, 12, 12, tzinfo=timezone.utc)
 
 
 @dataclass(frozen=True)
@@ -43,6 +48,7 @@ class Tuning:
     rate_limit_pause_s: float = 900.0  # a rate-limit answer pauses the whole job this long
     memory_off_evict_s: float = 1800.0  # a conversation that began with memory off leaves the registry after this
     knows_saving_window_s: float = 600.0  # "What Wren knows" says it's saving for a session that ended this recently
+    extract_since: datetime | None = EXTRACTION_SHIPPED  # the sweep skips sessions that started earlier; None takes all
     mock_questions: int = 4  # an interviewer's main questions; the last is "what questions do you have for me?"
     max_reply_tokens: int = 400
     max_step_out_tokens: int = 800  # the reply after a step-out: debriefs ran into the usual cap and lost their fix

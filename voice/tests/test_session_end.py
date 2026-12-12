@@ -159,9 +159,9 @@ class FakeStore:
         self.writes: list[tuple[SavedSession, object, datetime]] = []
         self.refuse = False
 
-    def waiting(self, quiet_before):
-        self.quiet_before = quiet_before
-        return list(self.waiting_list)
+    def waiting(self, quiet_before, since=None):
+        self.quiet_before, self.since = quiet_before, since
+        return [w for w in self.waiting_list if since is None or w.started_at >= since]
 
     def load(self, session_id, user_id):
         found = self.sessions.get(session_id)
@@ -582,3 +582,34 @@ def test_the_server_runs_the_job_only_when_extraction_is_switched_on(caplog):
     assert extraction_for(off, FAST) is None
     assert "WREN_EXTRACT_SESSIONS" in caplog.text
     assert isinstance(extraction_for(replace(off, extract_sessions=True), FAST), ExtractionJob)  # connects lazily
+
+
+# ---------- sessions from before extraction shipped wait for the owner ----------
+
+OLDER = UUID("7cfac9e8-6c16-4af2-9c88-974aef9456cb")
+
+
+def _two_old_sessions():
+    """Two sessions that started before the cutoff, both waiting."""
+    store = FakeStore(saved(), saved(session_id=OLDER, started=STARTED - timedelta(days=30)))
+    store.waiting_list = [WaitingSession(OLDER, USER, STARTED - timedelta(days=30)), WaitingSession(SID, USER, STARTED)]
+    return store
+
+
+def test_the_sweep_leaves_sessions_from_before_the_cutoff_alone():
+    store, models = _two_old_sessions(), FakeModels()
+    clock = Clock()
+    job = ExtractionJob(store, models, replace(FAST, extract_since=STARTED + timedelta(days=1)), clock=clock, utcnow=clock.utc)
+    counts = sweep(job)
+    assert store.since == STARTED + timedelta(days=1)
+    assert counts.extracted == 0 and models.extract_calls == [] and store.writes == []
+
+
+def test_a_session_picked_by_hand_is_extracted_even_before_the_cutoff():
+    store, models = _two_old_sessions(), FakeModels()
+    clock = Clock()
+    job = ExtractionJob(store, models, replace(FAST, extract_since=STARTED + timedelta(days=1)), clock=clock, utcnow=clock.utc)
+    counts = asyncio.run(job.run_once(ConversationRegistry(), only=frozenset({SID})))
+    assert store.since is None  # a pick by hand looks past the cutoff
+    assert counts.extracted == 1
+    assert [written.id for written, _, _ in store.writes] == [SID]  # and takes only what was picked

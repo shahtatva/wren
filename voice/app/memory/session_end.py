@@ -94,7 +94,7 @@ def restore_ids(extraction: Extraction, ids: dict[str, str]) -> Extraction:
 class JobStore(Protocol):
     """The database, as the job sees it. Every call but waiting() runs as the session's user."""
 
-    def waiting(self, quiet_before: datetime) -> list[WaitingSession]: ...
+    def waiting(self, quiet_before: datetime, since: datetime | None = None) -> list[WaitingSession]: ...
 
     def load(self, session_id: UUID, user_id: UUID) -> SavedSession | None: ...
 
@@ -190,23 +190,32 @@ class ExtractionJob:
             pass
         self._woken.clear()
 
+    @property
+    def since(self) -> datetime | None:
+        """The database scan skips sessions that started before this; only a pick by hand reaches them."""
+        return self._tuning.extract_since
+
     def waiting(self) -> list[tuple[WaitingSession, int]]:
-        """What the database scan would queue now, each with its turn count. Reads only, and calls no model."""
+        """Every session waiting, before the cutoff too, each with its turn count. Reads only, and calls no model."""
         quiet_before = self._utcnow() - timedelta(seconds=self._tuning.extract_after_s)
         found = []
-        for waiting in self._store.waiting(quiet_before):
+        for waiting in self._store.waiting(quiet_before, None):
             saved = self._store.load(waiting.id, waiting.user_id)
             found.append((waiting, len(saved.transcript) if saved else 0))
         return found
 
-    async def run_once(self, registry: ConversationRegistry) -> SweepCounts:
+    async def run_once(self, registry: ConversationRegistry, only: frozenset[UUID] | None = None) -> SweepCounts:
+        """One sweep. With only, the owner's pick by hand: those waiting sessions and nothing else, past the cutoff."""
         tuning, now = self._tuning, self._clock()
         for convo in registry.take_over(now, tuning.extract_after_s, tuning.memory_off_evict_s):
             self.queue(convo.session_id, convo.user_id)
         if now < self._paused_until:
             return SweepCounts(0, 0, 0, 0, True)
         quiet_before = self._utcnow() - timedelta(seconds=tuning.extract_after_s)
-        for waiting in await asyncio.to_thread(self._store.waiting, quiet_before):
+        since = None if only is not None else tuning.extract_since
+        for waiting in await asyncio.to_thread(self._store.waiting, quiet_before, since):
+            if only is not None and waiting.id not in only:
+                continue
             if registry.get(str(waiting.id)) is None:
                 self.queue(str(waiting.id), waiting.user_id)
 
@@ -383,8 +392,8 @@ class PostgresJobStore:
 
         return self._run(work)
 
-    def waiting(self, quiet_before):
-        return self._run(lambda conn: store.waiting_sessions(conn, quiet_before, self._cap_s))
+    def waiting(self, quiet_before, since=None):
+        return self._run(lambda conn: store.waiting_sessions(conn, quiet_before, self._cap_s, since=since))
 
     def load(self, session_id, user_id):
         return self._as_user(user_id, lambda conn: store.load_saved_session(conn, session_id))

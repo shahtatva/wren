@@ -505,3 +505,40 @@ def test_a_run_prints_the_counts(capsys):
     assert "extracted=1" in out and "refused=0" in out and "failed=0" in out and "set_aside=0" in out
     assert "paused=False" in out
     assert len(store.writes) == 1
+
+
+def _job_with_an_old_and_a_new_session():
+    from dataclasses import replace
+    from datetime import timedelta
+
+    from tests.test_session_end import OLDER
+
+    store, models = FakeStore(saved(), saved(session_id=OLDER, started=STARTED - timedelta(days=30))), FakeModels()
+    store.waiting_list = [WaitingSession(OLDER, USER, STARTED - timedelta(days=30)), WaitingSession(SID, USER, STARTED)]
+    tuning = replace(FAST, extract_since=STARTED - timedelta(days=1))  # SID is after the cutoff, OLDER before it
+    return ExtractionJob(store, models, tuning), store, models, OLDER
+
+
+def test_dry_run_marks_sessions_only_the_owner_can_pick(capsys):
+    job, store, models, older = _job_with_an_old_and_a_new_session()
+    assert extract_sessions.main(["--dry-run"], job=job) == 0
+    lines = capsys.readouterr().out.splitlines()
+    old_line = next(line for line in lines if str(older) in line)
+    new_line = next(line for line in lines if str(SID) in line)
+    assert "by hand only" in old_line and "by hand only" not in new_line
+    assert "2 waiting" in lines[-1]
+    assert models.extract_calls == []
+
+
+def test_session_flag_extracts_only_the_named_sessions(capsys):
+    job, store, models, older = _job_with_an_old_and_a_new_session()
+    assert extract_sessions.main(["--session", str(older)], job=job) == 0
+    assert [written.id for written, _, _ in store.writes] == [older]
+    assert "extracted=1" in capsys.readouterr().out
+
+
+def test_session_flag_refuses_a_bad_id(capsys):
+    job, store, models, _ = _job_with_an_old_and_a_new_session()
+    with pytest.raises(SystemExit):
+        extract_sessions.main(["--session", "not-a-uuid"], job=job)
+    assert store.writes == []

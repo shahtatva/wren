@@ -475,17 +475,22 @@ class ExtractionWrite:
     summary: str | None
 
 
-def waiting_sessions(conn: psycopg.Connection, quiet_before: datetime, cap_s: float, *, schema: str = "public") -> list[WaitingSession]:
+def waiting_sessions(
+    conn: psycopg.Connection, quiet_before: datetime, cap_s: float, *, since: datetime | None = None, schema: str = "public"
+) -> list[WaitingSession]:
     """Sessions extraction hasn't reached: they have a user turn, aren't extracted, and went quiet before
     quiet_before. Quiet counts from ended_at, or, when the server died before writing it, from the session cap
-    after the start. Oldest first. Runs as the owner, across users, and reads ids only."""
+    after the start. With since, only sessions that started then or later. Oldest first. Runs as the owner, across
+    users, and reads ids only."""
     query = sql.SQL(
         "select id, user_id, started_at from {} where extracted_at is null"
         " and transcript @> '[{{\"speaker\": \"user\"}}]'::jsonb"
         " and (ended_at < %(quiet)s or (ended_at is null and started_at + make_interval(secs => %(cap)s) < %(quiet)s))"
+        " and (%(since)s::timestamptz is null or started_at >= %(since)s::timestamptz)"
         " order by started_at, id"
     ).format(sql.Identifier(schema, "sessions"))
-    return [WaitingSession(*row) for row in conn.execute(query, {"quiet": quiet_before, "cap": cap_s}).fetchall()]
+    params = {"quiet": quiet_before, "cap": cap_s, "since": since}
+    return [WaitingSession(*row) for row in conn.execute(query, params).fetchall()]
 
 
 def load_saved_session(conn: psycopg.Connection, session_id: UUID, *, schema: str = "public") -> SavedSession | None:

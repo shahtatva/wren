@@ -516,6 +516,17 @@ def test_waiting_sessions_finds_only_quiet_unextracted_sessions_with_a_user_turn
     ]
 
 
+def test_waiting_sessions_since_leaves_out_sessions_that_started_earlier(db):
+    conn, a, _ = db
+    older = _talk(conn, a, started=NOW - timedelta(days=30), ended=NOW - timedelta(days=30))
+    newer = _talk(conn, a, started=NOW - timedelta(minutes=30), ended=NOW - timedelta(minutes=6))
+    quiet = NOW - timedelta(minutes=5)
+    everything = [w.id for w in waiting_sessions(conn, quiet, 2700.0) if w.user_id == a]
+    recent = [w.id for w in waiting_sessions(conn, quiet, 2700.0, since=NOW - timedelta(days=1)) if w.user_id == a]
+    assert everything == [older, newer]
+    assert recent == [newer]
+
+
 def test_saved_session_pipeline_and_time_zone_load_as_the_user(db):
     conn, a, _ = db
     session_id = _talk(conn, a, mode="checkin")
