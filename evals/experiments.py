@@ -27,6 +27,7 @@ from app.config import EMBED_DIM, Settings
 from app.memory import extract as extraction
 from app.memory import hyde as hyde_module
 from app.memory import rewrite as rewrite_module
+from app.memory import session_end
 from app.memory.embed import embed_texts
 from app.memory.retrieve import retrieve
 from app.memory.store import connect, hybrid_search_many
@@ -211,7 +212,9 @@ def live_services(settings: Settings) -> Services:
             result = with_retries(lambda: extraction.extract(session, pipeline, TIMEZONE, settings))
             return {"memories": [asdict(m) for m in result.memories], "pipeline": [asdict(p) for p in result.pipeline]}
 
-        return _extraction_from_json(cached_json("extract", key, compute))
+        # The cache holds the raw extract() output. The live job's post-extraction step (the crisis filter) runs
+        # after it, as it does live, so E1 measures what runs live without spending a Flash call.
+        return session_end.keep(_extraction_from_json(cached_json("extract", key, compute)), session)[0]
 
     def embed_documents(texts: list[str]) -> list[list[float]]:
         keys = [cache_key(settings.gemini_embed_model, str(EMBED_DIM), "document", text) for text in texts]

@@ -94,3 +94,39 @@ def test_storage_and_ranking_choose_the_user_and_the_ranking_parameters():
     user_id, _, _, ranking = fakes.searched[0]
     assert user_id == user_id_for("turn", "ana")
     assert ranking == RANKINGS["rrf_boost"]
+
+
+def test_the_atomic_arm_applies_the_live_crisis_filter_after_the_cache(monkeypatch):
+    # E1 measures what runs live: session_end.keep() drops a memory citing a crisis turn, after the cached call.
+    from datetime import datetime, timezone
+
+    from app.config import Settings
+    from app.memory import extract as extraction
+    from app.memory.types import Session, Turn
+    from evals import experiments
+
+    session = Session("maya-s03", datetime(2026, 10, 3, 18, tzinfo=timezone.utc), "checkin", (
+        Turn("maya-s03:t01", "wren", "How's the week?"),
+        Turn("maya-s03:t02", "user", "Honestly, some days I want to die."),
+        Turn("maya-s03:t03", "user", "I cut donor churn by 15 percent at the consulting club."),
+    ))
+    raw = {"pipeline": [], "memories": [
+        {"kind": "vibe", "text": "The user said some days are hard.", "entities": [], "importance": 3,
+         "source_turns": ["maya-s03:t02"]},
+        {"kind": "story", "text": "The user cut donor churn by 15 percent.", "entities": [], "importance": 5,
+         "source_turns": ["maya-s03:t03"]},
+    ]}
+    asked = []
+
+    def cached(namespace, key, compute):
+        asked.append((namespace, key))
+        return raw
+
+    monkeypatch.setattr(experiments, "cached_json", cached)
+    settings = Settings("k", "flash-model", "embed", "groq", "rewrite", "db", "url", "secret")
+    kept = experiments.live_services(settings).extract(session, [])
+    assert [m.text for m in kept.memories] == ["The user cut donor churn by 15 percent."]
+    expected = experiments.cache_key(
+        "flash-model", extraction.prompt_text(), experiments.TIMEZONE, experiments._session_fingerprint(session), "[]",
+    )
+    assert asked == [("extract", expected)]  # the cache key is the raw extract() call's, unchanged
