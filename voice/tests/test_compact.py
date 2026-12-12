@@ -164,3 +164,32 @@ def test_compact_user_calls_no_model_without_groups_and_writes_nothing_in_a_dry_
     report, _ = compact.compact_user(None, "u", now=now, judge=judge, embed=no_write, apply=False, tracked_since=None,
                                      drops=False, followups=False)
     assert (report.drops, report.followups) == (0, 0)
+
+
+def test_judge_tries_once_more_after_a_server_error_and_never_after_a_rate_limit(monkeypatch):
+    from google.genai import errors
+
+    from app.memory import compact
+
+    calls, waits = [], []
+    answers = [errors.ServerError(503, {"error": {"code": 503, "message": "overloaded"}}), Judgement(groups=[])]
+
+    def generate(prompt, schema, settings, model):
+        calls.append(model)
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(compact, "generate_json", generate)
+    settings = type("S", (), {"gemini_compact_model": "", "gemini_flash_model": "flash"})()
+    assert compact.judge("p", settings, sleep=waits.append) == Judgement(groups=[])
+    assert calls == ["flash", "flash"] and waits == [compact.RETRY_AFTER_S]
+
+    answers[:] = [errors.ClientError(429, {"error": {"code": 429, "message": "quota"}})]
+    try:
+        compact.judge("p", settings, sleep=waits.append)
+        raise AssertionError("a rate limit was retried")
+    except errors.ClientError:
+        pass
+    assert waits == [compact.RETRY_AFTER_S]

@@ -194,3 +194,11 @@ def test_compact_user_end_to_end_with_a_fake_judge(db):
     assert len(prompts) == 1 and (report.groups, report.merges, report.merged, report.skipped) == (1, 1, 2, 0)
     merged = superseded_by(conn, first)
     assert superseded_by(conn, second) == merged and row_of(conn, a, merged).text == "Merged."
+
+
+def test_compaction_users_include_users_with_only_interviews(db):
+    # Follow-ups come from the pipeline: a user with interviews and no memories yet still gets them.
+    conn, a, b = db
+    interview(conn, a, "Velloway Analytics", date(2026, 11, 10), time(14, 0))
+    users = compaction_users(conn)
+    assert a in users and b not in users

@@ -8,6 +8,7 @@ exist and share a group, a memory takes part in one action at most, and only a m
 The code, not the model, sets a merged memory's kind, importance, entities, turns and session.
 """
 
+import time
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
@@ -15,6 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
+from google.genai import errors
 from pydantic import BaseModel
 
 from app.config import Settings
@@ -30,6 +32,7 @@ MAX_MERGED_CHARS = 300
 DROP_MAX_IMPORTANCE = 2
 DROP_AFTER = timedelta(days=30)
 FOLLOWUP_WITHIN = timedelta(days=30)
+RETRY_AFTER_S = 30.0  # one more try after a Gemini server error
 
 
 def _distinct(values: Iterable[str], *, ignore_case: bool = False) -> tuple[str, ...]:
@@ -204,9 +207,15 @@ def droppable(memory: MemoryRow, now: datetime, tracked_since: datetime | None) 
     )
 
 
-def judge(prompt: str, settings: Settings) -> Judgement:
-    """One Gemini call: GEMINI_COMPACT_MODEL, or Flash when that's empty."""
-    model = getattr(settings, "gemini_compact_model", "") or settings.gemini_flash_model
+def judge(prompt: str, settings: Settings, *, sleep: Callable[[float], None] = time.sleep) -> Judgement:
+    """One Gemini call: GEMINI_COMPACT_MODEL, or Flash when that's empty. A server error (an overloaded model, which
+    the first real dry run met) is tried once more after RETRY_AFTER_S. A rate limit isn't: the quota won't come back
+    within the night's run, so that user waits for the next night."""
+    model = settings.gemini_compact_model or settings.gemini_flash_model
+    try:
+        return generate_json(prompt, Judgement, settings, model=model)
+    except errors.ServerError:
+        sleep(RETRY_AFTER_S)
     return generate_json(prompt, Judgement, settings, model=model)
 
 

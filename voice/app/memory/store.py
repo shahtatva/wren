@@ -646,10 +646,11 @@ def reopen_session(conn: psycopg.Connection, session_id: UUID, *, schema: str = 
 
 
 def compaction_users(conn: psycopg.Connection, *, schema: str = "public") -> list[UUID]:
-    """Users with at least one current memory, in id order."""
-    query = sql.SQL("select distinct user_id from {} where superseded_by is null order by user_id").format(
-        sql.Identifier(schema, "memories")
-    )
+    """Users with at least one current memory or current pipeline row (follow-ups come from the pipeline), in id order."""
+    query = sql.SQL(
+        "select user_id from {} where superseded_by is null union select user_id from {} where superseded_by is null"
+        " order by user_id"
+    ).format(sql.Identifier(schema, "memories"), sql.Identifier(schema, "pipeline"))
     return [row[0] for row in conn.execute(query).fetchall()]
 
 
