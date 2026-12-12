@@ -83,7 +83,7 @@ The interviewer card doesn't copy Wren's boundaries. It steps out for each of th
 
 - A saved turn from a mock carries `"mock": n`, the mock's id. A line Wren said in role also carries `"as": "interviewer"`. A reply that changes speaker saves as one Wren turn per speaker. The user's words belong to the mock if the interviewer had the floor when they spoke. There's no schema change.
 - After a server restart, Wren comes back as itself, the role lines stay marked, and the next mock gets a new id.
-- Turns heard while the interviewer has the floor log mode `mock`. They keep the 0.7 s hold, and `ttfa_report` reports them on their own.
+- Turns heard while the interviewer has the floor log mode `mock`. They get the mock's think holds and speaking gates (see "How the policy decides"), and `ttfa_report` reports them on their own.
 - The turn record's `switch` field is `mock_start`, `mock_resume` or `step_out:<why>`. `:undone` is added only when a reply undid its own switch, by the rules in **Who has the floor**: on a live socket, when the reply was cut before any of its switch line was heard, the floor hadn't moved on and no other writer had saved a turn since. A crisis step-out is never undone, and a closing socket undoes nothing. When the code steps out, the turn's first audio is a scripted line with no model call before it, so its `llm_ttft_ms` is empty.
 
 **The page and the voice.** The page shows who's talking. While a mock is on, it shows "Mock interview" and a "Step out" button, which sends the typed text "Step out of the interview." to step out for a pause. Those words name the interview, so they step out at any length, even when a tap merges them onto an answer still being given. "Step out." counts only in a short message. The button's tap target is 36px tall. A second tap does nothing until the first is answered: until the mock ends, the reply to its words ends, or the connection does. If the button has focus when the bar goes, the message box takes it. `DEEPGRAM_INTERVIEWER_TTS_MODEL` gives the interviewer its own Aura-2 voice on the same key. Left empty, the interviewer speaks in Wren's voice.
@@ -416,18 +416,19 @@ Arrows: `→` is browser to `voice/`, and `←` is `voice/` to browser.
 | ← | `ready {session_id, voice, memory, model, resumed}` | The hello passed. `voice: false` if speech-to-text didn't connect. `memory` is "on" or "off: <why>" |
 | → | binary PCM | Sent continuously while the mic is on, including while Wren talks |
 | → | `user_text {text}` | A typed turn. Interrupts any reply in flight |
-| → | `mic {on}` | Mute or unmute. While muted, the server sends Deepgram KeepAlives |
+| → | `mic {on}` | Mute or unmute, by a tap on Wren or the Mute button. While muted, the server closes speech-to-text (`voice` reason `muted`) and reconnects it on unmute |
+| ← | `mic {on: false, reason: "asked"}` | The server muted because the owner said or typed "stop listening". The page turns its mic off as a tap would. Only a tap turns it back on |
 | ← | `stt {text, final}` | Live captions |
-| ← | `user_turn {turn, text}` | The committed user turn |
+| ← | `user_turn {turn, text}` | The committed user turn. For a spoken turn, sent when its speaking gate opens, not at commit |
 | ← | `segment {turn, seg, text, role?}` | Each reply sentence, sent before its audio. A line the interviewer speaks in a mock has `role: "interviewer"`. Wren's lines have no role, the switch lines included |
 | ← | `mock {on, name, title, company}` | Who has the floor. `on` is true only while the interviewer has it. A paused or finished mock still names its interviewer, and with no mock every field is null. Sent before each switch line, after a switch is undone, and right after `ready` when a reconnect lands mid-mock |
 | ← | binary audio | Tagged with (turn, seg) |
 | ← | `segment_end {turn, seg, samples}` | TTS finished that segment |
-| ← | `reply_end {turn, outcome}` | `complete`, `interrupted` or `failed` |
+| ← | `reply_end {turn, outcome}` | `complete`, `interrupted`, `continued` or `failed`. Not sent for a reply cancelled before its gate opened: the page never saw it, and only its `metrics` go out |
 | → | `playback {turn, seg, event}` | `start` and `end` of each segment, as actually heard |
 | → | `barge_in {turn, seg, played_ms, onset_ms}` | The local VAD heard the user and paused playback |
 | ← | `interrupt {turn}` / `resume {turn}` | The barge-in was confirmed / was a false alarm |
-| ← | `voice {available, reason}` | Speech-to-text couldn't connect at the start (`stt_unavailable`), dropped (`stt_closed`), stalled on a send and was dropped (`stt_stalled`), was closed after 2 idle minutes (`idle`), or came back. The UI switches to text and back |
+| ← | `voice {available, reason}` | Speech-to-text couldn't connect at the start (`stt_unavailable`), dropped (`stt_closed`), stalled on a send and was dropped (`stt_stalled`), was closed after 2 idle minutes (`idle`), was closed because the mic is muted (`muted`: the page shows no notice, since the status says Muted), or came back. The UI switches to text and back |
 | ← | `metrics {turn, ttfa_ms, ..., speech_end_at, first_token_at, first_audio_at}` | The turn's timings: once with the first audio byte, and again with its outcome. Feeds the debug panel |
 | → | `end {}` | The user ends the session |
 | ← | `error {code, message}` | `message` is user-facing copy |
@@ -453,8 +454,11 @@ Each session is in one of four states:
 
 | State | Event | Result |
 | --- | --- | --- |
-| listening | End of turn | Start the turn task → thinking |
-| thinking | The user says new words | Cancel the task. Keep the committed text and merge it with what the user says next → listening |
+| listening | End of turn | Start the turn task → thinking. A spoken turn's reply waits at the speaking gate (step 4 below) |
+| thinking (gate closed) | The owner's own voice comes back, or their words arrive, or another commit | Cancel the task. The page has seen nothing of the reply: only its `metrics` go out. Keep the committed text and merge it with what the user says next → listening |
+| thinking (gate closed) | The gate opens | Release: send `user_turn`, then whatever of the reply is ready, in order. A reply slower than the gate goes out as soon as it's ready |
+| thinking (gate open) | The user says new words | Cancel the task. Keep the committed text and merge it with what the user says next. The page gets `reply_end` `continued` and drops the line → listening |
+| thinking | A backchannel ("yeah", "okay") with no voice of the owner's behind it | Nothing: it's the room's |
 | thinking (the opening) | Sound without words, like a cough | Nothing. Only words replace the opening |
 | thinking | First audio sent | → speaking |
 | speaking | `barge_in` from the client | → paused, and start the confirmation window |
@@ -466,6 +470,8 @@ Each session is in one of four states:
 | speaking | No `playback end` by the playback deadline: the audio's length, plus time spent paused, plus 3 s | Save Wren's full turn → listening |
 | any | `barge_in` for a reply the server isn't playing | Send `resume` for that turn, so the page never holds a pause nothing will end. The page acts on a `resume` only for the turn it paused. On each new `user_turn`, it drops leftover audio from earlier replies |
 | any | `user_text` | Interrupt as above, then commit the typed text |
+| any | Spoken or typed "stop listening" as the whole message (`wants_mute`; never a crisis) | Interrupt any reply, turn the mic off, clear what the endpoint and prefix held, send `mic` `{on: false, reason: "asked"}`, and say `MUTED_LINE` with no model call. Only a tap turns the mic back on |
+| muted | A final the crisis pattern matches, from before the mute | Answer it at once. Everything else Deepgram still sends is dropped |
 | any | Socket closes | Cancel everything, save what was heard and end the session |
 
 **End of turn with Nova-3.** Connect with these parameters:
@@ -478,9 +484,10 @@ Each session is in one of four states:
 How the policy decides:
 
 0. **Detect silence.** The energy detector in `voice/vad.py` watches the forwarded frames. After 300 ms of quiet it sends `Finalize`, and a final that comes back with `from_finalize` is a candidate end, like `speech_final`.
-1. **Collect.** Append each `is_final` result to a buffer, and treat `speech_final` as a candidate end of turn, as Deepgram recommends.
-2. **Hold.** Wait a mode-dependent extra time before committing: short in check-ins, long in mocks. Start at 0 ms and 700 ms, and tune in M2. New words during the hold cancel it.
-3. **Backstop.** `UtteranceEnd` commits the turn when noise keeps `speech_final` from firing. Ignore it when `last_word_end` is -1.
+1. **Collect.** Append each `is_final` result to a buffer, and treat `speech_final` as a candidate end of turn, as Deepgram recommends. A candidate end that arrives while the silence detector hears the owner's own voice again doesn't commit: it waits for the next final, or at most `utterance_end_wait_s` (1 s).
+2. **Think hold, by wording.** Wait a little before committing, longer when the words sound unfinished (`sounds_unfinished`: they end on a conjunction, preposition, article, filler or auxiliary, or trail off with a comma, dash or ellipsis): check-ins 0 and 0.8 s, mocks 0.6 and 1.2 s. None for a crisis or "stop listening". New words or resumed speech cancel it.
+3. **Backstop.** `UtteranceEnd` commits the turn when noise keeps `speech_final` from firing. Ignore it when `last_word_end` is -1. While the owner's voice is heard it waits at most `utterance_end_wait_s`.
+4. **Speaking gate.** The reply starts at once, but reaches the page only once the owner has been quiet for the gate, counted from their last word: check-ins 0.8 and 2.0 s, mocks 2.0 and 3.0 s (finished and unfinished). Typed turns, the opening, a crisis and "stop listening" skip it. The design and its numbers: [listening controls](2026-12-10-listening-controls-design.md).
 
 The adapter emits the same events a Flux adapter would, so trying Flux later is an adapter swap.
 

@@ -2,6 +2,44 @@
 
 Design, 2026-12-10 · For [spec.md](../../spec.md) features 1 (voice with barge-in) and 2 (mock interviews) · Evidence: the owner's live session of 2026-12-10 (`aff96a67`) · Builds on: [voice-loop design](2026-10-16-voice-loop-design.md), [room-noise design](2026-11-06-room-noise-design.md), [Perch UI](2026-11-11-perch-ui-design.md) · Replaces: [end-of-turn gaps plan](../plans/2026-10-19-end-of-turn-gaps.md) · Rules: [CLAUDE.md](../../../CLAUDE.md)
 
+## Build notes (2026-12-11)
+
+Built from [plans/2026-12-10-listening-controls.md](../plans/2026-12-10-listening-controls.md) in twelve tasks on branch `listening-controls`, with a fresh review after Task 4 and after Task 8, and a whole-branch review at the end. The ledger of every call made along the way is kept locally in `logs/listening-controls/ledger.md`, which git ignores.
+
+1. **What shipped.** Everything in this design, with the owner's seven decisions as recommended: the two clocks and the eight timing values (`Tuning`), `sounds_unfinished`, K9, D05 and D09, the four new turn-record fields and `ttfa_report --session`, the paused sample and the e2e checks, `wants_mute` and the server's mute, the page's `mic` message and `Vad.reset()`, the Mute button and "Not listening", and the persona lines.
+2. **Where the build differs from this doc.**
+   - **The wait for quiet.** A final that arrives while the owner's own voice is heard again waits at most `utterance_end_wait_s` (1 s), like UtteranceEnd. Only the owner's voice holds it, not people nearby, who would otherwise add about a second to every turn.
+   - **The user's turn goes out when the gate opens**, even if the reply isn't ready, so the page doesn't say "Listening" past the gate.
+   - **"Stop listening" over Wren** mutes without a page pause, and one word ("Mute.") is enough, unless it's Wren's own words heard back. After words of the same turn that sound unfinished, it's the end of an answer, not a request.
+   - **While muted**, Deepgram's late words are dropped, except a crisis, which is answered at once. The mic stays off.
+   - **The mute line** is "Okay, I've stopped listening. Tap Unmute to talk again, or type to me." The mute command is saved without a mock id, so the interviewer never reads it as an answer.
+   - **`Vad.reset()`** keeps what it learned about the room's talkers, as the server does, so Wren can still be paused right after an unmute.
+   - **`voice_e2e.py`'s interruption** is three times the question's level in the file. While Wren plays, Chrome turns the mic down about threefold, so that's the question's level as the page hears it. The room-noise rule is unchanged.
+3. **Checks** (servers from the branch, memory off through a throwaway dev user).
+   - voice `pytest`: 896 passed, 26 skipped. The database tests weren't run on this branch. evals: 56 passed. web: 145 of 145, lint, `tsc` and build clean. Leak check: none of the five keys.
+   - Latency bench, check-ins: TTFA p50 1,250 ms and p95 2,172 ms over 6 turns, against 1,346 and 1,835 ms before (one slow model turn sets the p95). Mocks (`--mode mock`): p50 2,099 ms and p95 2,955 ms, against 2,108 and 2,475 ms before. A finished mock sentence can't be answered before its 2.0 s gate, so the mock p50 sits just over the 2.0 s target.
+   - The paused sample: both new checks passed in 8 of 8 runs, with Wren's voice 1.1 to 1.8 s after the last word and nothing shown before it. On master they failed 2 of 2: Wren talked over the pauses, and the page showed two or three lines.
+   - `session_e2e.py --mode both`, three runs with `sample.wav`: the text session passed every check. The spoken one passed whole once. Twice, the pause after "with Dolan." measured about 0.9 to 1.0 s from Nova-3's word timing, longer than the 0.8 s gate for a sentence that sounds finished. Wren started, the page paused it, and "scheduled for Thursday" was split off once and lost once. Master did the same in 2 of 3.
+   - `voice_e2e.py`: all 8 checks, including "pauses Wren fast" (212 ms), which failed on master. `perch_board_e2e.py`: 5 of 5. Look at 390 × 844 and 375 × 667, light and dark: the button sits under the status line, the message box stays in view, and Tab goes Wren, Mute, message, Send, with a ring.
+   - Samples (`--group checkin --runs 3`): all 12 replies about the controls were true.
+4. **Open, for the owner.**
+   - **Re-tune after a week of real pauses.** `ttfa_report --session <id>` reads a session's `pauses_ms`, `unfinished` and gate waits from the database.
+   - **A pause of about a second after a finished-sounding phrase** in a check-in still gets talked over, as the sample shows. That's the 0.8 s value working as decided. The pause data says whether to raise it.
+   - **Barge-in on a phone.** In Chrome, speech over Wren reaches the page at about a third of its level, and the page's room yardstick learns from the owner's first words. A real barge-in may need a raised voice. Check it in step 5 below.
+
+### The owner's phone check
+
+1. In a check-in, say "I have a screen with…", wait about a second, then say "…Acme on Thursday." Wren waits, and one line shows.
+2. Start a mock. Answer a question with two pauses of about two seconds mid-sentence. The interviewer waits both times.
+3. In the mock, give a short finished answer. The interviewer replies within about two seconds.
+4. Say "stop listening".
+   - Wren says it stopped, the status says Muted, and the button says Unmute.
+   - Talk, and nothing happens. Type, and Wren answers.
+   - Tap Unmute, talk, and Wren hears you.
+5. Tap Mute while Wren is talking. Then tap Wren to unmute. Also try cutting in on Wren at a normal speaking level.
+6. With the mic on, ask "are you listening?". Wren says yes, truthfully.
+7. Afterwards, run `python -m app.tools.ttfa_report --session <that session's id>` from `voice/`, and record the pauses and the gate waits, so the timing values can be re-tuned.
+
 ## Why
 
 After a live session on 2026-12-10 the owner reported two problems with how Wren listens.
