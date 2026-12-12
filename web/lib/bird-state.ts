@@ -1,5 +1,6 @@
-// What the talk button shows for each voice state: Wren's pose, the status line, the button's label and
-// the hint under it. Pure, so `node --test` can check every row (spec: "The bird", Poses).
+// What the talk button shows for each voice state: Wren's pose, the status line, the button's label, the
+// hint under it and the Mute button beside it. Pure, so `node --test` can check every row (spec: "The
+// bird", Poses; docs/superpowers/specs/2026-12-10-listening-controls-design.md, section 7).
 
 // The import names its .ts file so `node --test` can load this module, as web/tests do.
 import type { VoiceStatus } from "./voice/client.ts";
@@ -17,13 +18,22 @@ export const STATUS: Record<VoiceStatus, string> = {
 };
 
 export type BirdInput = { status: VoiceStatus; micOn: boolean; hearing: boolean; mock: boolean };
-export type BirdView = { pose: Pose; status: string; label: string; hint: string };
+/** `mute`: the quiet Mute button beside Wren, shown during a session outside a mock (in a mock the mic button
+ * is the control). It does what a tap on Wren does. `hint` is null while it shows: the button says it. */
+export type BirdView = {
+  pose: Pose;
+  status: string;
+  label: string;
+  hint: string | null;
+  mute: { shown: boolean; label: "Mute" | "Unmute" };
+};
 
 // What a tap does, by the button's label. In a mock interview the mic is the button, so the hint names it.
+// One vocabulary: Mute, then the status "Muted", then Unmute.
 const ACTION: Record<string, { wren: string; mic: string }> = {
   "Start talking": { wren: "start", mic: "start" },
   Reconnect: { wren: "reconnect", mic: "reconnect" },
-  "Turn the mic on": { wren: "turn the mic on", mic: "turn it on" },
+  Unmute: { wren: "unmute", mic: "unmute" },
   Mute: { wren: "mute", mic: "mute" },
 };
 
@@ -43,13 +53,17 @@ export function birdView(input: BirdInput): BirdView {
   const { status, micOn, hearing, mock } = input;
   const started = status !== "idle";
   const muted = started && !micOn;
-  // The status line and the label are the talk page's from before Perch, so tests and screen readers keep working.
-  const label = !started ? "Start talking" : status === "reconnecting" ? "Reconnect" : muted || !hearing ? "Turn the mic on" : "Mute";
+  // Listening is off for any reason, muted or not hearing (paused after quiet, or speech-to-text down): a tap
+  // on Wren or on the button turns it back on, so both offer Unmute.
+  const label = !started ? "Start talking" : status === "reconnecting" ? "Reconnect" : muted || !hearing ? "Unmute" : "Mute";
   const action = ACTION[label];
+  const button = started && !mock && status !== "connecting" && status !== "reconnecting";
   return {
     pose: poseFor(input),
-    status: muted ? "Muted" : STATUS[status],
+    // Never "Listening" when nothing is: the mic is on, but nothing hears it.
+    status: muted ? "Muted" : status === "listening" && !hearing ? "Not listening" : STATUS[status],
     label,
-    hint: mock ? `Tap the mic to ${action.mic}` : `Tap Wren to ${action.wren}`,
+    hint: mock ? `Tap the mic to ${action.mic}` : button || status === "connecting" ? null : `Tap Wren to ${action.wren}`,
+    mute: { shown: button, label: label === "Unmute" ? "Unmute" : "Mute" },
   };
 }

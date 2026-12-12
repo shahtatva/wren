@@ -10,7 +10,7 @@ milliseconds and UTC timestamps.
 import asyncio
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -58,6 +58,14 @@ class TurnTiming:
     # writer had saved a turn since. A crisis step-out is never undone, and a closing socket undoes nothing.
     switch: str | None = None
     held_ms: int | None = None  # an opening is held until it's whole: from its first whole sentence to when it's spoken
+    # For each earlier commit folded into this turn because the owner went on, how long they were quiet
+    # first: from their last word's arrival to their voice coming back. It's what the pause gates are tuned from.
+    pauses_ms: list[int] = field(default_factory=list)
+    # The speaking gate, for spoken turns (None for typed ones and the opening): whether the words sounded
+    # unfinished, the gate they got, and how long the reply waited at it once ready (0 when it was slower).
+    unfinished: bool | None = None
+    speak_after_ms: int | None = None
+    gate_wait_ms: int | None = None
 
     def ttfa_ms(self) -> int | None:
         return _ms(self.speech_end, self.first_audio_sent)
@@ -90,6 +98,10 @@ class TurnTiming:
             "completion_tokens": self.completion_tokens,
             "switch": self.switch,
             "held_ms": self.held_ms,
+            "pauses_ms": list(self.pauses_ms),
+            "unfinished": self.unfinished,
+            "speak_after_ms": self.speak_after_ms,
+            "gate_wait_ms": self.gate_wait_ms,
         }
 
 
@@ -105,12 +117,14 @@ def log_turn(session_id: str, timing: TurnTiming) -> None:
         level,
         "turn session=%s turn=%s mode=%s input=%s outcome=%s switch=%s ttfa_ms=%s endpoint_ms=%s retrieval_ms=%s "
         "llm_ttft_ms=%s segment_ms=%s tts_ttfb_ms=%s turn_to_audio_ms=%s memories=%s context_tokens=%s "
-        "model=%s fallback=%s barge_in_ms=%s speech_end_at=%s first_token_at=%s first_audio_at=%s",
+        "model=%s fallback=%s barge_in_ms=%s speak_after_ms=%s gate_wait_ms=%s speech_end_at=%s first_token_at=%s "
+        "first_audio_at=%s",
         session_id, r["turn"], r["mode"], r["input"], v("outcome"), v("switch"), v("ttfa_ms"), v("endpoint_ms"),
         v("retrieval_ms"), v("llm_ttft_ms"), v("segment_ms"), v("tts_ttfb_ms"), v("turn_to_audio_ms"),
         r["memories"], v("context_tokens"), v("model"),
         r["chat_fallback"] or r["retrieval_fallback"] or "-",
-        v("barge_in_ms"), v("speech_end_at"), v("first_token_at"), v("first_audio_at"),
+        v("barge_in_ms"), v("speak_after_ms"), v("gate_wait_ms"), v("speech_end_at"), v("first_token_at"),
+        v("first_audio_at"),
     )
 
 

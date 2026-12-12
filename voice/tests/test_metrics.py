@@ -71,3 +71,9 @@ def test_record_and_log_line_say_when_a_turn_switched_roles(caplog):
     assert timing.record()["switch"] == "mock_start"
     log_turn("s-1", timing)
     assert "switch=mock_start" in caplog.text
+
+
+def test_record_carries_pauses():
+    timing = TurnTiming(turn=2, mode="checkin", input="voice", pauses_ms=[1200, 900])
+    assert timing.record()["pauses_ms"] == [1200, 900]
+    assert TurnTiming(turn=3, mode="checkin", input="voice").record()["pauses_ms"] == []

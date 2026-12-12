@@ -1,19 +1,27 @@
-"""Time-to-first-audio report: python -m app.tools.ttfa_report [path]
+"""Time-to-first-audio report: python -m app.tools.ttfa_report [path] [--session <id>]
 
 Reads the per-turn records the voice server appends to voice/logs/turns.jsonl and prints
 p50/p95 by mode, with the median of each stage, so a slow number says where the time
 went. Only voice turns count: typed turns and the opening line have no end of speech.
+
+It also reports the owner's thinking pauses: how long they were quiet before going on, each
+time a turn had committed and they resumed (pauses_ms). The speaking gates are tuned from them.
+
+--session reads one session's turn records from the database instead (sessions.transcript,
+in a read-only transaction), so a production session can be read back: Render's logs can't.
 """
 
 import argparse
 import json
 import math
+import os
 import sys
 from pathlib import Path
 
 from app.runtime import LOG_DIR
 
-STAGES = ("endpoint_ms", "retrieval_ms", "llm_ttft_ms", "tts_ttfb_ms")
+# gate_wait_ms: how long a ready reply waited at the speaking gate (0 when the pipeline was slower than it)
+STAGES = ("endpoint_ms", "retrieval_ms", "llm_ttft_ms", "tts_ttfb_ms", "gate_wait_ms")
 
 
 def percentile(values: list[float], p: float) -> float | None:
@@ -39,7 +47,8 @@ def load_records(path: Path) -> list[dict]:
 def summarize(records: list[dict]) -> list[dict]:
     groups: dict[str, list[dict]] = {}
     for record in records:
-        if record.get("ttfa_ms") is not None:
+        # The mute line is a fixed line with no model call: it would make the figures look faster than they are.
+        if record.get("ttfa_ms") is not None and record.get("switch") != "mute":
             groups.setdefault(f"{record.get('mode')} {record.get('input')}", []).append(record)
     rows = []
     for group, turns in sorted(groups.items()):
@@ -51,19 +60,69 @@ def summarize(records: list[dict]) -> list[dict]:
     return rows
 
 
+def pause_summary(turns: list[dict]) -> dict:
+    """How many thinking pauses the turns absorbed, with their p50 and p90 in ms."""
+    # A continued turn's record carries the pauses its merged turn carries again: count each once.
+    pauses = [p for t in turns if t.get("outcome") != "continued" for p in (t.get("pauses_ms") or [])]
+    return {"count": len(pauses), "p50": percentile(pauses, 50), "p90": percentile(pauses, 90)}
+
+
+def records_from_transcript(transcript: list) -> list[dict]:
+    """The turn records saved with Wren's turns in a session's transcript."""
+    return [t["metrics"] for t in transcript if isinstance(t, dict) and isinstance(t.get("metrics"), dict)]
+
+
+def load_session(session: str) -> list[dict]:
+    """One session's turn records, read from the database in a read-only transaction. `session` is its id,
+    or the start of it, as the debug panel shows."""
+    import psycopg
+    from dotenv import load_dotenv
+
+    from app.config import ENV_FILE
+
+    load_dotenv(ENV_FILE, override=False)
+    url = os.environ.get("DATABASE_URL", "").strip()
+    if not url:
+        raise SystemExit("DATABASE_URL is not set. Add it to voice/.env (see voice/.env.example).")
+    try:
+        with psycopg.connect(url) as conn:
+            conn.read_only = True
+            rows = conn.execute(
+                "select id, transcript from public.sessions where id::text like %s || '%%' limit 2", (session.lower(),)
+            ).fetchall()
+    except psycopg.Error as e:  # never print the connection string
+        raise SystemExit(f"Couldn't read the session: {type(e).__name__}") from None
+    if len(rows) != 1:
+        raise SystemExit(f"{'No' if not rows else 'More than one'} session matches {session!r}.")
+    return records_from_transcript(list(rows[0][1] or []))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Report time to first audio from the voice server's turn log.")
     parser.add_argument("path", nargs="?", type=Path, default=LOG_DIR / "turns.jsonl")
+    parser.add_argument("--session", help="read this session's turns from the database instead (its id, or the start of it)")
     args = parser.parse_args(argv)
-    rows = summarize(load_records(args.path))
+    records = load_session(args.session) if args.session else load_records(args.path)
+    source = f"session {args.session}" if args.session else str(args.path)
+    rows = summarize(records)
+    pauses = pause_summary(records)
+    p50, p90 = ("-" if v is None else v for v in (pauses["p50"], pauses["p90"]))
+    print(f"Pauses before resuming: {pauses['count']}, p50 {p50} ms, p90 {p90} ms")
     if not rows:
-        print(f"No voice turns in {args.path} yet.")
+        print(f"No voice turns in {source} yet.")
         return 0
-    print(f"{'group':<16}{'turns':>6}{'ttfa p50':>10}{'ttfa p95':>10}{'endpoint':>10}{'retrieval':>11}{'llm ttft':>10}{'tts ttfb':>10}")
+    print(
+        f"{'group':<16}{'turns':>6}{'ttfa p50':>10}{'ttfa p95':>10}{'endpoint':>10}{'retrieval':>11}{'llm ttft':>10}"
+        f"{'tts ttfb':>10}{'gate wait':>11}"
+    )
     for r in rows:
         cells = [r["ttfa_p50"], r["ttfa_p95"], r["endpoint_p50"], r["retrieval_p50"], r["llm_ttft_p50"], r["tts_ttfb_p50"]]
-        print(f"{r['group']:<16}{r['turns']:>6}" + "".join(f"{'-' if c is None else c:>10}" for c in cells))
-    print("Targets (docs/spec.md): ttfa p50 <= 1000 ms, p95 <= 1500 ms. Stage columns are medians.")
+        last = "-" if r["gate_wait_p50"] is None else r["gate_wait_p50"]
+        print(f"{r['group']:<16}{r['turns']:>6}" + "".join(f"{'-' if c is None else c:>10}" for c in cells) + f"{last:>11}")
+    print(
+        "Targets (docs/spec.md): check-ins ttfa p50 <= 1000 ms, p95 <= 1500 ms; mocks p50 <= 2000 ms, p95 <= 3000 ms. "
+        "Stage columns are medians."
+    )
     return 0
 
 

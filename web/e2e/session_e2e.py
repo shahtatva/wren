@@ -7,6 +7,9 @@ user leaves the page, which ends the session.
 Voice session: Chrome's fake mic (--use-fake-device-for-media-stream with
 --use-file-for-fake-audio-capture) plays evals/audio/sample.wav once (%noloop), after enough
 quiet room noise for Wren's opening line to finish. One spoken turn, then the user leaves.
+--sample plays another recording instead, with --reference as what it says: for example
+evals/audio/paused-checkin.wav (python -m app.tools.paused_sample), which pauses mid-sentence
+to check that Wren waits through a thinking pause.
 
 Each session checks the socket protocol, the transcript on the page, the AI disclosure, Wren's
 audio and its playback, the timing record, and the server's turn log.
@@ -15,6 +18,7 @@ It needs the voice server on :8000 (with WREN_DEV_USER_ID set) and the web app o
 From the repo root, with voice/.venv active and `pip install -r web/e2e/requirements.txt` done:
 
     python web/e2e/session_e2e.py [--mode text|voice|both] [--headed] [--lead-in 14] [--tail 40]
+                                  [--sample PATH --reference TEXT]
 
 --no-apm runs the voice session with Chrome's echo cancellation, noise suppression and auto
 gain off. It's a diagnostic: with them on, Nova-3 missed the name in the sample (session 4).
@@ -53,6 +57,7 @@ EMPTY_TEXT = "Tap Wren and say hi"  # the talk page before anyone has spoken
 ICONS = ("/icon/192", "/icon/512", "/apple-icon")  # drawn per request in dev, so a drawing error shows only here
 AUDIO_BYTES_PER_S = 48000  # 24 kHz mono linear16
 SPEECH = 0.01  # mic level that counts as the sample's voice; the fake room sits near 0.0005
+QUIET_AFTER_S = 0.8  # Wren's voice must not start sooner than this after the sample's last word: the check-in gate
 
 # The header's status line, every time it changes, on the page's clock.
 STATUS_TRACE = """
@@ -126,10 +131,21 @@ def chatter(voice: array.array, rate: int, length: int, style: str) -> list[floa
     return out
 
 
-def build_mic(path: Path, lead_in_s: float, tail_s: float, chatter_db: float | None = None, chatter_style: str = "talker") -> tuple[Path, float]:
-    """sample.wav between stretches of quiet room noise, mono, at the sample's own rate. With
-    chatter_db, people talk under the whole track, that many dB below the sample's voice."""
-    with wave.open(str(SAMPLE), "rb") as src:
+def voiced_span(samples, rate: int) -> tuple[float, float]:
+    """Seconds into the recording where its voice starts and ends: the first and last 20 ms frames louder
+    than a twentieth of the loudest. For sample.wav the end is 7.12 s, where "Thursday" ends."""
+    n = max(1, rate // 50)
+    levels = [math.sqrt(sum(x * x for x in samples[i : i + n]) / n) for i in range(0, len(samples) - n + 1, n)]
+    loud = [i for i, level in enumerate(levels) if level > 0.05 * max(levels)]
+    return loud[0] * n / rate, (loud[-1] + 1) * n / rate
+
+
+def build_mic(path: Path, lead_in_s: float, tail_s: float, chatter_db: float | None = None, chatter_style: str = "talker",
+              sample: Path = SAMPLE) -> tuple[Path, float, tuple[float, float]]:
+    """The sample between stretches of quiet room noise, mono, at the sample's own rate. With
+    chatter_db, people talk under the whole track, that many dB below the sample's voice. Returns the
+    track, the sample's length and where its voice starts and ends."""
+    with wave.open(str(sample), "rb") as src:
         rate, channels = src.getframerate(), src.getnchannels()
         assert src.getsampwidth() == 2, "expected 16-bit PCM"
         pcm = array.array("h")
@@ -151,7 +167,7 @@ def build_mic(path: Path, lead_in_s: float, tail_s: float, chatter_db: float | N
         out.setsampwidth(2)
         out.setframerate(rate)
         out.writeframes(track.tobytes())
-    return path, len(voice) / rate
+    return path, len(voice) / rate, voiced_span(voice, rate)
 
 
 def summarize(m: dict) -> str:
@@ -484,8 +500,12 @@ def text_session(p, args) -> Report:
 
 
 def voice_session(p, args) -> Report:
-    mic, sample_s = build_mic(OUT / f"voice-mic{args.tag}.wav", args.lead_in, args.tail, args.chatter, args.chatter_style)
-    title = "Voice session: fake mic playing evals/audio/sample.wav" + (" (Chrome audio processing OFF)" if args.no_apm else "")
+    mic, sample_s, (first_s, last_s) = build_mic(
+        OUT / f"voice-mic{args.tag}.wav", args.lead_in, args.tail, args.chatter, args.chatter_style, args.sample
+    )
+    default = args.sample.resolve() == SAMPLE.resolve()
+    reference = args.reference
+    title = f"Voice session: fake mic playing {args.sample.name}" + (" (Chrome audio processing OFF)" if args.no_apm else "")
     s = Session(p, args, "voice" + args.tag, title, [
         "--use-fake-ui-for-media-stream",  # accept the mic prompt
         "--use-fake-device-for-media-stream",
@@ -495,7 +515,10 @@ def voice_session(p, args) -> Report:
     r, wire, page = s.report, s.wire, s.page
     if args.no_apm:
         page.add_init_script(NO_APM)
-    r.sections["fake mic"] = [f"{mic}: {args.lead_in:.0f} s quiet room, sample.wav ({sample_s:.1f} s), {args.tail:.0f} s quiet; played once"]
+    r.sections["fake mic"] = [
+        f"{mic}: {args.lead_in:.0f} s quiet room, {args.sample.name} ({sample_s:.1f} s, voice {first_s:.2f}-{last_s:.2f} s), "
+        f"{args.tail:.0f} s quiet; played once"
+    ]
     if args.chatter is not None:
         r.sections["fake mic"].append(f"people talking under all of it ({args.chatter_style}), {args.chatter:g} dB below the sample's voice")
     try:
@@ -507,14 +530,14 @@ def voice_session(p, args) -> Report:
             return r
         hello = wire.sent_messages("hello")
         r.sections["session"] = [f"hello: {summarize(hello[0]) if hello else '-'}", f"ready: {summarize(ready)}"]
-        live = s.wait_for(lambda: page.get_by_role("button", name="Mute").count() == 1, 5)
+        live = s.wait_for(lambda: page.get_by_role("button", name="Mute", exact=True).count() == 2, 5)
         r.check("the page hears: speech-to-text is up and the mic is live", ready["voice"] and live,
-                f"ready.voice={ready['voice']}, mic button offers Mute: {bool(live)}")
+                f"ready.voice={ready['voice']}, Wren and the Mute button offer Mute: {bool(live)}")
 
         s.reply(1, "opening line", s.t0, "Start talking")
 
         sample_end = s.t0 + args.lead_in + sample_s
-        last_word = s.t0 + args.lead_in + 7.12  # "Thursday" ends 7.12 s into the sample
+        last_word = s.t0 + args.lead_in + last_s  # in sample.wav, "Thursday" ends 7.12 s in
 
         def settled():
             if time.monotonic() < sample_end + 2.0:  # a cut-short piece commits within a second; let it
@@ -535,12 +558,16 @@ def voice_session(p, args) -> Report:
         merged = [m for m in turns if wire.outcome(m["turn"]) == "continued"]
         r.check("the spoken sentence ends up as one answered turn", len(answered) == 1,
                 f"{len(answered)} answered" + (f", {len(merged)} cut short and merged into the next" if merged else ""))
-        error = wer(REFERENCE, last["text"])
+        error = wer(reference, last["text"])
         r.check("committed words match the reference transcript (WER <= 25%)", error <= 0.25,
-                f"WER {error:.0%}: heard {last['text']!r}, reference {REFERENCE!r}")
+                f"WER {error:.0%}: heard {last['text']!r}, reference {reference!r}")
 
         answer = s.reply(last["turn"], "spoken turn", last_word, "the sample's last word (test clock, about ±0.3 s)")
-        hit = [w for w in ("thursday", "recruiter", "screen", "dolan") if w in answer.lower()]
+        common = {"have", "with", "want", "that", "this", "from", "about", "would", "could", "there"}
+        said = ("thursday", "recruiter", "screen", "dolan") if default else tuple(
+            w for w in words(reference) if len(w) >= 4 and w not in common
+        )
+        hit = [w for w in said if w in answer.lower()]
         r.check("Wren's answer uses what the user said", hit, f"mentions {hit}" if hit else answer[:120])
         metrics = wire.final_metrics(last["turn"]) or {}
         ttfa = metrics.get("ttfa_ms")
@@ -554,6 +581,9 @@ def voice_session(p, args) -> Report:
 
         page_you = [text for who, text in s.lines() if who == "You"]
         r.check("the page shows the user's words once, without the cut-short piece", page_you == [squash(last["text"])], f"user lines: {page_you}")
+        whole = len(page_you) == 1 and wer(reference, page_you[0]) <= 0.25
+        r.check("the whole sample is one answered turn", whole,
+                f"user lines: {page_you}" + (f", WER {wer(reference, page_you[0]):.0%}" if len(page_you) == 1 else ""))
         s.discloses_ai(spoken=True)
 
         barges = wire.sent_messages("barge_in")
@@ -563,7 +593,16 @@ def voice_session(p, args) -> Report:
         start = voice_onset(levels, s.page_ms(s.t0))
         room = sorted(rms for at, rms, _, _ in levels if at < s.page_ms(s.t0) + (args.lead_in - 2) * 1000)
         floor = f"room level median {room[len(room) // 2]:.4f}" if room else "no lead-in frames left in the trace"
-        expected = args.lead_in + 0.72  # the sample's first word, per the reference
+        # On the page's clock: where its mic heard the sample's voice start, so where its last word ended, and
+        # when Wren's voice was first audible after that. Wren mustn't take the floor during the pauses.
+        if start is not None:
+            heard_from = s.page_ms(s.t0) + start * 1000
+            last_heard = heard_from + (last_s - first_s) * 1000
+            wren_at = next((at for at, _, audible, _ in levels if audible and at > heard_from), None)
+            r.check("Wren stayed quiet through the pauses", wren_at is not None and wren_at >= last_heard + QUIET_AFTER_S * 1000,
+                    f"Wren's voice from {(wren_at - last_heard) / 1000:+.2f} s after the sample's last word (page clock; at least "
+                    f"+{QUIET_AFTER_S} s)" if wren_at is not None else "Wren's voice was never audible after the sample")
+        expected = args.lead_in + (0.72 if default else first_s)  # the sample's first word (sample.wav: per the reference)
         if args.chatter is None:  # with people talking, "sustained voice" is theirs from the start
             r.check("the page heard the sample when expected", start is not None and abs(start - expected) < 2.0,
                     (f"sustained voice from {start:.1f} s after the click (first word expected at {expected:.1f} s), " if start is not None
@@ -606,7 +645,11 @@ def main() -> int:
                         help="voice session: people talking under the whole fake-mic track, DB below the sample's voice")
     parser.add_argument("--chatter-style", choices=("talker", "crowd"), default="talker",
                         help="one person nearby taking turns (default), or a crowd")
+    parser.add_argument("--sample", type=Path, default=SAMPLE, help="voice session: the recording the fake mic plays")
+    parser.add_argument("--reference", default=REFERENCE, help="what --sample says, for the word-error check")
     args = parser.parse_args()
+    if args.sample.resolve() != SAMPLE.resolve() and args.reference == REFERENCE:
+        parser.error("--sample needs --reference: what the recording says")
     OUT.mkdir(parents=True, exist_ok=True)
     reports = []
     with sync_playwright() as p:

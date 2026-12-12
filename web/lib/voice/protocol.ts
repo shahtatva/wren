@@ -42,6 +42,13 @@ export type TurnMetrics = {
   // line was heard, the floor hadn't moved on and no other writer had saved a turn since. A crisis
   // step-out is never undone, and a closing socket undoes nothing.
   switch: string | null;
+  // For each earlier commit folded into this turn, how long the owner paused before going on.
+  pauses_ms?: number[];
+  // The speaking gate, for spoken turns: whether the words sounded unfinished, the gate they got, and how
+  // long the reply waited at it once ready.
+  unfinished?: boolean | null;
+  speak_after_ms?: number | null;
+  gate_wait_ms?: number | null;
 };
 
 export type ServerMessage =
@@ -53,7 +60,10 @@ export type ServerMessage =
   | { type: "reply_end"; turn: number; outcome: Outcome }
   | { type: "interrupt"; turn: number }
   | { type: "resume"; turn: number }
+  // `reason` when hearing stops: "muted" (the mic is off; the status line says so), "idle", "stt_closed" ...
   | { type: "voice"; available: boolean; reason?: string }
+  // The server turned the mic off because the owner asked it to stop listening. Only a tap turns it back on.
+  | { type: "mic"; on: boolean; reason: "asked" }
   // `on` is true only while the interviewer has the floor. A stepped-out or paused mock still names
   // its interviewer, with `on: false`. With no mock at all, every field is null. It goes out before
   // each switch line, after an undo, and right after `ready` when a reconnect lands mid-mock.
@@ -77,7 +87,10 @@ export function reconnects(code: number): boolean {
 export function parseServerMessage(text: string): ServerMessage | null {
   try {
     const data = JSON.parse(text);
-    return data && typeof data === "object" && typeof data.type === "string" ? (data as ServerMessage) : null;
+    if (!data || typeof data !== "object" || typeof data.type !== "string") return null;
+    // A mic message switches the mic: only the shape the server sends counts.
+    if (data.type === "mic" && (typeof data.on !== "boolean" || data.reason !== "asked")) return null;
+    return data as ServerMessage;
   } catch {
     return null;
   }

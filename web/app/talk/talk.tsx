@@ -136,6 +136,9 @@ export function Talk() {
       case "hearing":
         setHearing(event.available);
         break;
+      case "mic": // the owner asked Wren to stop listening: the same state a tap on Mute leaves
+        setMicOn(event.on);
+        break;
       case "caption":
         setCaption(event.text);
         break;

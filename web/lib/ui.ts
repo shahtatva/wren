@@ -11,7 +11,7 @@ export const PRIMARY = `inline-flex h-12 items-center justify-center rounded-ful
 
 export const OUTLINE = `inline-flex min-h-11 items-center justify-center rounded-full border-2 border-ink-soft px-[18px] text-foreground disabled:opacity-60 ${FOCUS}`;
 
-const QUIET_BASE = `inline-flex min-h-11 items-center rounded px-1 font-[650] underline underline-offset-4 disabled:opacity-60 ${FOCUS}`;
+export const QUIET_BASE = `inline-flex min-h-11 items-center rounded px-1 font-[650] underline underline-offset-4 disabled:opacity-60 ${FOCUS}`;
 
 export const QUIET = `${QUIET_BASE} text-wren`;
 

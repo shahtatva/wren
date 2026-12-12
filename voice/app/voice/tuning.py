@@ -8,8 +8,20 @@ class Tuning:
     vad_silence_ms: int = 300  # quiet after speech before the session sends Finalize
     endpointing_ms: int = 300  # Nova-3's own pause detection; measured too slow to rely on (see vad.py)
     utterance_end_ms: int = 1000  # Nova-3 backstop gap; 1000 is Deepgram's minimum
-    hold_checkin_s: float = 0.0  # extra wait after speech_final before a turn commits
-    hold_mock_s: float = 0.7  # mocks are patient: people pause to think mid-answer
+    # The most an UtteranceEnd waits while the silence detector still hears speech: a noisy room may never go quiet
+    utterance_end_wait_s: float = 1.0
+    # Two clocks (docs/superpowers/specs/2026-12-10-listening-controls-design.md). The think hold delays when a
+    # turn commits and Wren starts preparing its reply; the speaking gate delays when the reply may reach the
+    # page, counted from the owner's last word. Both are longer when the words sound unfinished, and both are
+    # longer in a mock, where a patient interviewer is the point. Re-tune them from the turns' pauses_ms.
+    think_checkin_s: float = 0.0
+    think_checkin_unfinished_s: float = 0.8
+    think_mock_s: float = 0.6
+    think_mock_unfinished_s: float = 1.2
+    speak_checkin_s: float = 0.8
+    speak_checkin_unfinished_s: float = 2.0
+    speak_mock_s: float = 2.0
+    speak_mock_unfinished_s: float = 3.0
     confirm_window_s: float = 1.2  # how long a paused barge-in waits for real words
     pause_cap_s: float = 2.5  # a pause that gets no words ends by then, however noisy the room
     heard_you_s: float = 2.0  # words count as the owner's if their voice was heard this recently
@@ -37,5 +49,14 @@ class Tuning:
     playback_grace_s: float = 3.0  # finish a reply this long after its audio should have ended, played or not
     echo_tail_s: float = 2.0  # after Wren stops, drop transcripts made only of Wren's words (speaker tail)
 
-    def hold_s(self, mode: str) -> float:
-        return self.hold_mock_s if mode == "mock" else self.hold_checkin_s
+    def think_hold_s(self, mode: str, unfinished: bool) -> float:
+        """How long after a candidate end the turn waits before it commits."""
+        if mode == "mock":
+            return self.think_mock_unfinished_s if unfinished else self.think_mock_s
+        return self.think_checkin_unfinished_s if unfinished else self.think_checkin_s
+
+    def speak_after_s(self, mode: str, unfinished: bool) -> float:
+        """How long after the owner's last word a ready reply may start reaching the page."""
+        if mode == "mock":
+            return self.speak_mock_unfinished_s if unfinished else self.speak_mock_s
+        return self.speak_checkin_unfinished_s if unfinished else self.speak_checkin_s

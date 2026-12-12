@@ -4,6 +4,9 @@ When a mock interview starts or ends, the talk button changes from the bird to a
 If the keyboard was on the talk button, it stays there, with its ring showing, so the next Space still
 reaches it.
 
+The Mute button beside Wren comes next in the Tab order, and pressing it keeps focus on it, with its
+label turned to Unmute.
+
 From the repo root, with voice/.venv active and `pip install -r web/e2e/requirements.txt` done:
 
     python web/e2e/perch_board_e2e.py [--headed]
@@ -17,7 +20,7 @@ from playwright.sync_api import sync_playwright
 WEB = "http://localhost:3000"
 FOCUSED = """() => {
   const el = document.activeElement, style = getComputedStyle(el);
-  return { label: el.getAttribute('aria-label'), bird: el.classList.contains('perch-bird'),
+  return { label: el.getAttribute('aria-label') ?? el.textContent.trim(), bird: el.classList.contains('perch-bird'),
            ring: style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0 };
 }"""
 
@@ -44,6 +47,18 @@ def main() -> int:
             focused = page.evaluate(FOCUSED)
             results.append(focused == {"label": "Mute", "bird": bird, "ring": True})
             print(f"{'PASS' if results[-1] else 'FAIL'}  after {switch}: focus on the {'bird' if bird else 'mic'}, with its ring  ({focused})")
+        mute = page.locator('section[aria-label="mute"]')
+        mute.locator(".perch-bird").focus()
+        page.keyboard.press("Tab")  # from Wren to the Mute button
+        on = page.evaluate(FOCUSED)
+        results.append(on == {"label": "Mute", "bird": False, "ring": True})
+        print(f"{'PASS' if results[-1] else 'FAIL'}  Tab goes from Wren to the Mute button, with its ring  ({on})")
+        page.keyboard.press("Space")
+        page.wait_for_timeout(200)
+        off = page.evaluate(FOCUSED)
+        status = mute.locator("#voice-status").inner_text()
+        results.append(off == {"label": "Unmute", "bird": False, "ring": True} and status == "Muted")
+        print(f"{'PASS' if results[-1] else 'FAIL'}  pressing it mutes and keeps focus on it  ({off}, status {status!r})")
         browser.close()
     print(f"\n{sum(results)}/{len(results)} passed")
     return 0 if all(results) else 1

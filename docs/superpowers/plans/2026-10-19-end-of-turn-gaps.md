@@ -1,3 +1,5 @@
+> Superseded by [2026-12-10-listening-controls](2026-12-10-listening-controls.md): its task 2 builds this plan's task 1, revised for review 22's P1, and this plan's task 2 is dropped.
+
 # End-of-Turn Gaps Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

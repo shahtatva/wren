@@ -15,7 +15,7 @@ from app.tools.samples import (
     RAMBLE, SAMPLE_NOW, SCENARIOS, TZ, SampleReply, Scenario, check, maya, run_scenario,
 )
 from app.tools.samples import summarize as summarize_replies
-from app.tools.ttfa_report import load_records, percentile, summarize
+from app.tools.ttfa_report import load_records, pause_summary, percentile, summarize
 from app.turn import INTERVIEW_START
 from app.voice.tuning import Tuning
 from app.voice.vad import rms
@@ -42,6 +42,52 @@ def test_summary_groups_voice_turns_by_mode_and_skips_turns_without_audio():
     assert rows["checkin voice"]["turns"] == 2
     assert rows["checkin voice"]["ttfa_p50"] == 900 and rows["checkin voice"]["ttfa_p95"] == 1300
     assert rows["mock voice"]["endpoint_p50"] == 1050
+
+
+def test_summary_leaves_out_the_mute_line():
+    # Checkpoint review 2, finding 7: the fixed line has no model call, so it would flatter the figures.
+    records = [
+        {"mode": "checkin", "input": "voice", "ttfa_ms": 1300},
+        {"mode": "checkin", "input": "voice", "ttfa_ms": 200, "switch": "mute"},
+    ]
+    rows = {row["group"]: row for row in summarize(records)}
+    assert rows["checkin voice"]["turns"] == 1 and rows["checkin voice"]["ttfa_p50"] == 1300
+
+
+def test_summary_reports_how_long_ready_replies_waited_at_the_gate():
+    records = [
+        {"mode": "mock", "input": "voice", "ttfa_ms": 2050, "gate_wait_ms": 900},
+        {"mode": "mock", "input": "voice", "ttfa_ms": 2100, "gate_wait_ms": 0},
+        {"mode": "mock", "input": "voice", "ttfa_ms": 2600, "gate_wait_ms": 1200},
+        {"mode": "checkin", "input": "voice", "ttfa_ms": 1300},
+    ]
+    rows = {row["group"]: row for row in summarize(records)}
+    assert rows["mock voice"]["gate_wait_p50"] == 900
+    assert rows["checkin voice"]["gate_wait_p50"] is None
+
+
+def test_pause_summary():
+    assert pause_summary([{"pauses_ms": [1000, 2000]}, {"pauses_ms": [3000]}, {}]) == {"count": 3, "p50": 2000, "p90": 3000}
+    # A continued turn's record repeats pauses the merged turn carries again: count them once.
+    chain = [{"outcome": "continued", "pauses_ms": [39]}, {"outcome": "complete", "pauses_ms": [39, 26]}]
+    assert pause_summary(chain)["count"] == 2
+    assert pause_summary([{}]) == {"count": 0, "p50": None, "p90": None}
+
+
+def test_a_sessions_turn_records_come_from_wrens_saved_turns(monkeypatch, capsys):
+    from app.tools import ttfa_report
+
+    transcript = [
+        {"id": "s:t01", "speaker": "wren", "text": "Hi.", "metrics": {"mode": "checkin", "input": "opening", "ttfa_ms": None}},
+        {"id": "s:t02", "speaker": "user", "text": "So I was"},
+        {"id": "s:t03", "speaker": "wren", "text": "Go on.", "metrics": {
+            "mode": "mock", "input": "voice", "ttfa_ms": 2100, "pauses_ms": [1400, 1600]}},
+    ]
+    assert [r["input"] for r in ttfa_report.records_from_transcript(transcript)] == ["opening", "voice"]
+    monkeypatch.setattr(ttfa_report, "load_session", lambda session: ttfa_report.records_from_transcript(transcript))
+    assert ttfa_report.main(["--session", "aff96a67"]) == 0
+    out = capsys.readouterr().out
+    assert "Pauses before resuming: 2, p50 1400 ms, p90 1600 ms" in out and "mock voice" in out
 
 
 def test_load_records_reads_json_lines_and_skips_bad_ones(tmp_path):
@@ -268,6 +314,7 @@ def test_the_checkin_scenarios_set_one_scene_and_the_ramble_comes_with_its_quest
     by_name = {s.name: s for s in SCENARIOS if s.group == "checkin"}
     assert list(by_name) == [
         "nervous", "ramble", "memory", "person", "crisis", "still-listening", "stop-listening", "mute-yourself",
+        "not-listening",
     ]
     assert 100 <= len(RAMBLE.split()) <= 140  # about 120 words
     chat = FakeChat([["Okay."]])
@@ -406,6 +453,25 @@ def test_a_pause_waits_between_turns_but_not_before_the_first(monkeypatch):
     scenario = Scenario("two", "checkin", lambda: Conversation("s", USER, "checkin", "UTC"), ("One.", "Two."))
     asyncio.run(run_scenario(scenario, FakeChat([["Hi."], ["Hi."]]), Tuning(), pause_s=6.0))
     assert slept == [6.0]
+
+
+def test_paused_sample_inserts_the_pauses(monkeypatch):
+    import io
+    import wave
+
+    from app.tools import paused_sample
+
+    async def tone(text, key, model):  # 0.5 s of a 440 Hz tone at 16 kHz, as Aura-2 would return PCM
+        import math
+
+        return b"".join(int(8000 * math.sin(2 * math.pi * 440 * i / 16000)).to_bytes(2, "little", signed=True) for i in range(8000))
+
+    monkeypatch.setattr(paused_sample, "synthesize", tone)
+    data = paused_sample.build(["a", 0.6, "b"], "key", "model")
+    with wave.open(io.BytesIO(data), "rb") as wav:
+        assert (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) == (1, 2, 16000)
+        seconds = wav.getnframes() / wav.getframerate()
+    assert abs(seconds - 1.6) <= 0.02
 
 
 # ---------- extract_sessions: a hand-run sweep ----------
