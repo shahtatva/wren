@@ -245,3 +245,16 @@ def test_a_merge_of_minor_memories_from_before_tracking_is_never_dropped_later(d
     report, _ = compact_user(conn, a, now=datetime(2027, 1, 15, tzinfo=UTC), judge=merge, embed=embed, apply=True,
                              tracked_since=tracked, writing=lambda: as_user(conn, a))
     assert report.drops == 0 and superseded_by(conn, merged) is None and superseded_by(conn, first) == merged
+
+
+def test_a_memory_the_owner_edited_is_never_dropped_as_unused(db):
+    # Editing it on What Wren knows is a use: a memory they fixed by hand must stay.
+    from app.memory.compact import droppable
+    from app.memory.store import update_memory_text
+
+    conn, a, _ = db
+    minor = remember(conn, a, _session(conn, a, 8), "The user drinks lattes.", axis(8), importance=1)
+    with as_user(conn, a):
+        update_memory_text(conn, a, minor, "The user drinks oat milk lattes.", axis(8))
+    row = row_of(conn, a, minor)
+    assert row.last_used_at is not None and not droppable(row, datetime(2027, 1, 15, tzinfo=UTC), None)

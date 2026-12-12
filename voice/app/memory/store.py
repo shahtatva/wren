@@ -408,10 +408,11 @@ def update_memory_text(
     conn: psycopg.Connection, user_id: UUID, memory_id: UUID, text: str, embedding: list[float], *, schema: str = "public"
 ) -> KnownMemory | None:
     """Give a current memory the owner's text and its embedding. Kind, entities and importance stay, and
-    tsv follows the text. None when the user has no such current memory."""
+    tsv follows the text. An edit counts as a use (last_used_at), so compaction never drops a memory the owner fixed
+    by hand. None when the user has no such current memory."""
     query = sql.SQL(
         "with updated as ("
-        " update {memories} set text = %s, embedding = %s::extensions.vector"
+        " update {memories} set text = %s, embedding = %s::extensions.vector, last_used_at = now()"
         " where id = %s and user_id = %s and superseded_by is null"
         " returning id, kind, text, source_session, created_at"
         ") select u.id, u.kind, u.text, s.mode, coalesce(s.started_at, u.created_at) from updated u"
