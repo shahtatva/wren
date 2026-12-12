@@ -8,8 +8,9 @@ exist and share a group, a memory takes part in one action at most, and only a m
 The code, not the model, sets a merged memory's kind, importance, entities, turns and session.
 """
 
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Sequence
+from contextlib import AbstractContextManager, nullcontext
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
@@ -17,6 +18,7 @@ from typing import NamedTuple
 from pydantic import BaseModel
 
 from app.config import Settings
+from app.memory import store
 from app.memory.llm import generate_json
 from app.memory.types import MEMORY_KINDS, MemoryRow
 
@@ -206,3 +208,65 @@ def judge(prompt: str, settings: Settings) -> Judgement:
     """One Gemini call: GEMINI_COMPACT_MODEL, or Flash when that's empty."""
     model = getattr(settings, "gemini_compact_model", "") or settings.gemini_flash_model
     return generate_json(prompt, Judgement, settings, model=model)
+
+
+@dataclass(frozen=True)
+class UserReport:
+    """One user's run, in counts only: what it proposed in a dry run, what it wrote with apply."""
+
+    groups: int = 0
+    too_big: int = 0
+    merges: int = 0
+    merged: int = 0  # memories merged away
+    supersedes: int = 0
+    drops: int = 0
+    followups: int = 0
+    refused: int = 0
+    skipped: int = 0
+
+
+def compact_user(
+    conn,
+    user_id,
+    *,
+    now: datetime,
+    judge: Callable[[str], Judgement],
+    embed: Callable[[list[str]], list[list[float]]],
+    apply: bool,
+    tracked_since: datetime | None,
+    drops: bool = True,
+    followups: bool = True,
+    similarity: float = SIMILARITY,
+    schema: str = "public",
+    writing: Callable[[], AbstractContextManager] | None = None,
+) -> tuple[UserReport, Plan]:
+    """Compact one user's memories: group them, judge the groups (one call, none without groups), plan the drops and
+    follow-ups, and with apply write it all. Reads run on conn as it is (the owner, filtering by user). The write
+    runs inside writing() (the live job passes as_user, so RLS applies) after the merged texts are embedded."""
+    rows = store.compaction_memories(conn, user_id, KINDS, schema=schema)
+    by_id = {row.id: row for row in rows}
+    ids, too_big = group_pairs(store.similar_pairs(conn, user_id, similarity, KINDS, schema=schema))
+    groups = [[by_id[i] for i in group if i in by_id] for group in ids]
+    merges: list[Merge] = []
+    supersedes: list[Supersede] = []
+    refused = 0
+    if groups:
+        prompt, labels = judge_prompt(groups)
+        merges, supersedes, refused = plan_actions(groups, labels, judge(prompt))
+    touched = {m.id for merge in merges for m in merge.members} | {m.id for pair in supersedes for m in pair}
+    dropped = tuple(row for row in rows if drops and row.id not in touched and droppable(row, now, tracked_since))
+    due = store.due_followups(conn, user_id, now, FOLLOWUP_WITHIN, schema=schema) if followups else []
+    plan = Plan(tuple(merges), tuple(supersedes), dropped, len(groups), too_big, refused)
+    report = UserReport(
+        groups=len(groups), too_big=too_big, merges=len(merges), merged=sum(len(m.members) for m in merges),
+        supersedes=len(supersedes), drops=len(dropped), followups=len(due), refused=refused,
+    )
+    if not apply or not (merges or supersedes or dropped or due):
+        return report, plan
+    embeddings = embed([merge.text for merge in merges]) if merges else []
+    with writing() if writing is not None else nullcontext():
+        counts = store.apply_compaction(conn, user_id, plan, embeddings, due, schema=schema)
+    return replace(
+        report, merges=counts.merges, merged=counts.merged, supersedes=counts.supersedes, drops=counts.drops,
+        followups=counts.followups, skipped=counts.skipped,
+    ), plan

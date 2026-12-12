@@ -132,3 +132,35 @@ def test_droppable_needs_low_importance_no_use_thirty_days_and_tracked_creation(
     assert not droppable(mem("m", importance=1, used=DAY0 + timedelta(days=2)), now, tracked)
     assert not droppable(minor, now - timedelta(seconds=1), tracked)
     assert not droppable(mem("m", importance=1, created=tracked - timedelta(days=1)), now, tracked)
+
+
+def test_compact_user_calls_no_model_without_groups_and_writes_nothing_in_a_dry_run(monkeypatch):
+    from app.memory import compact, store
+
+    rows = [mem("a", importance=1, day=0), mem("b", day=1), mem("c", day=2)]
+    pairs: list[tuple[str, str]] = []
+    monkeypatch.setattr(store, "compaction_memories", lambda conn, user_id, kinds, schema="public": rows)
+    monkeypatch.setattr(store, "similar_pairs", lambda conn, user_id, threshold, kinds, schema="public": pairs)
+    monkeypatch.setattr(store, "due_followups", lambda conn, user_id, now, within, schema="public": ["p1"])
+
+    def no_write(*args, **kwargs):
+        raise AssertionError("a dry run wrote something")
+
+    monkeypatch.setattr(store, "apply_compaction", no_write)
+    calls = []
+
+    def judge(prompt):
+        calls.append(prompt)
+        return Judgement(groups=[group("G1", supersedes=[("M1", "M2")])])
+
+    now = DAY0 + DROP_AFTER
+    report, plan = compact.compact_user(None, "u", now=now, judge=judge, embed=no_write, apply=False, tracked_since=None)
+    assert calls == [] and (report.groups, report.drops, report.followups) == (0, 1, 1)
+    assert plan.drops == (rows[0],)
+
+    pairs.append(("b", "c"))
+    report, plan = compact.compact_user(None, "u", now=now, judge=judge, embed=no_write, apply=False, tracked_since=None)
+    assert len(calls) == 1 and (report.groups, report.supersedes) == (1, 1) and plan.supersedes == ((rows[1], rows[2]),)
+    report, _ = compact.compact_user(None, "u", now=now, judge=judge, embed=no_write, apply=False, tracked_since=None,
+                                     drops=False, followups=False)
+    assert (report.drops, report.followups) == (0, 0)

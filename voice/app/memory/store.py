@@ -12,7 +12,8 @@ import json
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 import psycopg
@@ -20,9 +21,12 @@ from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from app.memory.types import (
-    ExtractedMemory, FeedbackNote, InterviewFields, KnownInterview, KnownMemory, Knows, PipelineEntry, PipelineItem, Profile,
-    SearchHit, Session, Source,
+    ExtractedMemory, FeedbackNote, InterviewFields, KnownInterview, KnownMemory, Knows, MemoryRow, PipelineEntry, PipelineItem,
+    Profile, SearchHit, Session, Source,
 )
+
+if TYPE_CHECKING:
+    from app.memory.compact import Plan
 
 # hybrid_search() ranking parameters a caller may set, and their SQL types.
 RANKING_PARAMS = {
@@ -636,3 +640,145 @@ def reopen_session(conn: psycopg.Connection, session_id: UUID, *, schema: str = 
     version, so an extraction that read the session before the resume can't land (write_extraction)."""
     query = sql.SQL("update {} set ended_at = null where id = %s").format(sql.Identifier(schema, "sessions"))
     conn.execute(query, (session_id,))
+
+
+# --- Compaction (app/memory/compact.py). The job reads as the owner, filtering by user, and writes inside as_user(). ---
+
+
+def compaction_users(conn: psycopg.Connection, *, schema: str = "public") -> list[UUID]:
+    """Users with at least one current memory, in id order."""
+    query = sql.SQL("select distinct user_id from {} where superseded_by is null order by user_id").format(
+        sql.Identifier(schema, "memories")
+    )
+    return [row[0] for row in conn.execute(query).fetchall()]
+
+
+def compaction_memories(conn: psycopg.Connection, user_id: UUID, kinds: Sequence[str], *, schema: str = "public") -> list[MemoryRow]:
+    """The user's current memories of these kinds, oldest said first. said_at is the session's start, or when the
+    memory was saved if that session is gone."""
+    query = sql.SQL(
+        "select m.id::text, m.kind, m.text, m.entities, m.importance, m.source_turns, m.source_session::text,"
+        " coalesce(s.started_at, m.created_at) as said_at, m.created_at, m.last_used_at"
+        " from {memories} m left join {sessions} s on s.id = m.source_session"
+        " where m.user_id = %s and m.superseded_by is null and m.kind = any(%s)"
+        " order by said_at, m.created_at, m.id"
+    ).format(memories=sql.Identifier(schema, "memories"), sessions=sql.Identifier(schema, "sessions"))
+    return [
+        MemoryRow(id, kind, text, tuple(entities), importance, tuple(turns), session, said, created, used)
+        for id, kind, text, entities, importance, turns, session, said, created, used
+        in conn.execute(query, (user_id, list(kinds))).fetchall()
+    ]
+
+
+def similar_pairs(
+    conn: psycopg.Connection, user_id: UUID, threshold: float, kinds: Sequence[str], *, schema: str = "public"
+) -> list[tuple[str, str]]:
+    """Pairs of the user's current memories of one kind whose embeddings' cosine similarity is at least threshold,
+    each as (smaller id, larger id), in id order."""
+    query = sql.SQL(
+        "select a.id::text, b.id::text from {m} a join {m} b on b.user_id = a.user_id and b.kind = a.kind and a.id < b.id"
+        " where a.user_id = %s and a.superseded_by is null and b.superseded_by is null and a.kind = any(%s)"
+        " and 1 - (a.embedding operator(extensions.<=>) b.embedding) >= %s"
+        " order by a.id, b.id"
+    ).format(m=sql.Identifier(schema, "memories"))
+    return [(a, b) for a, b in conn.execute(query, (user_id, list(kinds), threshold)).fetchall()]
+
+
+def due_followups(
+    conn: psycopg.Connection, user_id: UUID, now: datetime, within: timedelta, *, schema: str = "public"
+) -> list[str]:
+    """Current pipeline rows to mark as "how did it go?" follow-ups: never marked, their event passed within `within`
+    of now, and no current memory from a session that started after the event names the company. The event is its
+    date and time in the profile's zone (UTC with no profile). One with no time counts as the end of its day, as the
+    opener counts it."""
+    query = sql.SQL(
+        "with zone as (select coalesce((select timezone from {profiles} where user_id = %(user)s), 'UTC') as name),"
+        " events as ("
+        "  select p.id, p.company, (p.next_date + coalesce(p.next_time, time '00:00')"
+        "   + case when p.next_time is null then interval '1 day' else interval '0' end) at time zone zone.name as at"
+        "  from {pipeline} p cross join zone"
+        "  where p.user_id = %(user)s and p.superseded_by is null and p.followup is null and p.next_date is not null"
+        " )"
+        " select e.id::text from events e"
+        " where e.at <= %(now)s and e.at >= %(now)s - %(within)s"
+        " and not exists ("
+        "  select 1 from {memories} m join {sessions} s on s.id = m.source_session"
+        "  where m.user_id = %(user)s and m.superseded_by is null and s.started_at > e.at"
+        "  and exists (select 1 from unnest(m.entities) as named where lower(named) = lower(e.company))"
+        " )"
+        " order by e.at, e.id"
+    ).format(
+        profiles=sql.Identifier(schema, "profiles"), pipeline=sql.Identifier(schema, "pipeline"),
+        memories=sql.Identifier(schema, "memories"), sessions=sql.Identifier(schema, "sessions"),
+    )
+    return [row[0] for row in conn.execute(query, {"user": user_id, "now": now, "within": within}).fetchall()]
+
+
+@dataclass(frozen=True)
+class ApplyCounts:
+    merges: int = 0
+    merged: int = 0  # memories merged away
+    supersedes: int = 0
+    drops: int = 0
+    followups: int = 0
+    skipped: int = 0  # actions whose memories changed after the plan was made: deleted, edited or superseded
+
+
+def apply_compaction(
+    conn: psycopg.Connection, user_id: UUID, plan: "Plan", merged_embeddings: Sequence[list[float]], followups: Sequence[str],
+    *, schema: str = "public",
+) -> ApplyCounts:
+    """Write a compaction plan, all in one transaction. Run inside as_user() on the live database, so RLS applies.
+
+    Each action first locks its memories, and is skipped unless every one still exists, is current and has the text
+    the plan read: the owner may have deleted or edited it on What Wren knows, or extraction may have raced it. A
+    merge inserts the merged memory and supersedes its members. A drop deletes the memory and every older version
+    that leads to it, as What Wren knows does, so none of them turns current again. Follow-ups are marked due only
+    where they're still unmarked and current. With no follow-ups, the pipeline isn't touched."""
+    memories = sql.Identifier(schema, "memories")
+    lock = sql.SQL(
+        "select id::text, text from {} where user_id = %s and id = any(%s::uuid[]) and superseded_by is null for update"
+    ).format(memories)
+
+    def unchanged(rows) -> bool:
+        found = dict(conn.execute(lock, (user_id, [r.id for r in rows])).fetchall())
+        return found == {r.id: r.text for r in rows}
+
+    insert = sql.SQL(
+        "insert into {} (user_id, kind, text, entities, importance, source_session, source_turns, embedding, last_used_at)"
+        " values (%s, %s, %s, %s, %s, %s, %s, %s, %s) returning id"
+    ).format(memories)
+    supersede = sql.SQL("update {} set superseded_by = %s where id = any(%s::uuid[]) and user_id = %s").format(memories)
+    merges = merged = supersedes = drops = skipped = 0
+    with conn.transaction():
+        for merge, embedding in zip(plan.merges, merged_embeddings, strict=True):
+            if not unchanged(merge.members):
+                skipped += 1
+                continue
+            new_id = conn.execute(insert, (
+                user_id, merge.kind, merge.text, list(merge.entities), merge.importance, merge.source_session,
+                list(merge.source_turns), to_pgvector(embedding), merge.last_used_at,
+            )).fetchone()[0]
+            conn.execute(supersede, (new_id, [m.id for m in merge.members], user_id))
+            merges, merged = merges + 1, merged + len(merge.members)
+        for old, new in plan.supersedes:
+            if not unchanged([old, new]):
+                skipped += 1
+                continue
+            conn.execute(supersede, (UUID(new.id), [old.id], user_id))
+            supersedes += 1
+        unused = sql.SQL("select last_used_at is null from {} where id = %s").format(memories)
+        for memory in plan.drops:
+            if not unchanged([memory]) or not conn.execute(unused, (memory.id,)).fetchone()[0]:
+                skipped += 1
+                continue
+            _delete_current(conn, "memories", user_id, UUID(memory.id), schema)
+            drops += 1
+        marked = 0
+        if followups:
+            mark = sql.SQL(
+                "update {} set followup = 'due' where user_id = %s and id = any(%s::uuid[])"
+                " and followup is null and superseded_by is null"
+            ).format(sql.Identifier(schema, "pipeline"))
+            marked = conn.execute(mark, (user_id, list(followups))).rowcount
+    return ApplyCounts(merges, merged, supersedes, drops, marked, skipped)

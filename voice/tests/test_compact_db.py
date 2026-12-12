@@ -1,0 +1,196 @@
+"""Database tests for compaction's SQL, run inside test_store_db's rolled-back transaction. WREN_DB_TESTS=1 only."""
+
+import math
+import os
+from datetime import date, datetime, time, timedelta, timezone
+
+import pytest
+
+from app.memory.compact import FOLLOWUP_WITHIN, KINDS, GroupJudgement, Judgement, Merge, MergeJudgement, Plan, Supersede, compact_user
+from app.memory.store import (
+    apply_compaction,
+    as_user,
+    compaction_memories,
+    compaction_users,
+    due_followups,
+    insert_memories,
+    similar_pairs,
+)
+from app.memory.types import ExtractedMemory
+from tests.test_store_db import _session, db  # noqa: F401  (db is the shared fixture)
+
+pytestmark = pytest.mark.skipif(os.environ.get("WREN_DB_TESTS") != "1", reason="set WREN_DB_TESTS=1 to run database tests")
+
+UTC = timezone.utc
+NOV = datetime(2026, 11, 20, 18, tzinfo=UTC)
+
+
+def axis(i: int, lean: float = 0.0) -> list[float]:
+    """A unit vector along axis i, leaning toward axis i + 1 by `lean` (cosine with axis(i) is 1 / sqrt(1 + lean^2))."""
+    v = [0.0] * 768
+    v[i], v[i + 1] = 1.0, lean
+    norm = math.sqrt(1 + lean * lean)
+    return [x / norm for x in v]
+
+
+def remember(conn, user, session, text, vector, *, kind="story", importance=3, entities=(), turns=()):
+    memory = ExtractedMemory(kind, text, tuple(entities), importance, tuple(turns))
+    return str(insert_memories(conn, user, session, [memory], [vector])[0])
+
+
+def row_of(conn, user, memory_id):
+    return next(r for r in compaction_memories(conn, user, KINDS) if r.id == memory_id)
+
+
+def superseded_by(conn, memory_id):
+    found = conn.execute("select superseded_by::text from public.memories where id = %s", (memory_id,)).fetchone()
+    return found[0] if found else "gone"
+
+
+def interview(conn, user, company, day: date, at: time | None, *, followup=None):
+    query = (
+        "insert into public.pipeline (user_id, company, stage, next_date, next_time, followup) "
+        "values (%s, %s, 'recruiter screen', %s, %s, %s) returning id::text"
+    )
+    return conn.execute(query, (user, company, day, at, followup)).fetchone()[0]
+
+
+def test_similar_pairs_finds_close_pairs_of_one_kind_only(db):
+    conn, a, b = db
+    s = _session(conn, a, 8)
+    x, y = remember(conn, a, s, "x", axis(0)), remember(conn, a, s, "y", axis(0, 0.3))  # cosine about 0.96
+    remember(conn, a, s, "an episode on the same axis", axis(0), kind="episode")
+    remember(conn, a, s, "far away", axis(10))
+    old = remember(conn, a, s, "an old version", axis(0))
+    conn.execute("update public.memories set superseded_by = %s where id = %s", (x, old))
+    remember(conn, b, _session(conn, b, 8), "someone else's", axis(0))
+    assert similar_pairs(conn, a, 0.8, KINDS) == [tuple(sorted((x, y)))]
+    assert similar_pairs(conn, a, 0.99, KINDS) == []
+    assert set(compaction_users(conn)) >= {a, b}
+
+
+def _plan_for(conn, a):
+    s1, s2 = _session(conn, a, 8), _session(conn, a, 12)
+    dup1 = remember(conn, a, s1, "The user led the consulting club project.", axis(0), importance=4, entities=("Consulting club",), turns=("s1:t02",))
+    dup2 = remember(conn, a, s2, "The user led the five-person consulting club project.", axis(0, 0.1), turns=("s2:t04",))
+    old = remember(conn, a, s1, "Velloway's screen is on Thursday.", axis(4), kind="episode")
+    new = remember(conn, a, s2, "Velloway moved the screen to Friday.", axis(4, 0.2), kind="episode")
+    minor = remember(conn, a, s1, "The user drinks oat milk lattes.", axis(8), kind="episode", importance=1)
+    rows = {r.id: r for r in compaction_memories(conn, a, KINDS)}
+    plan = Plan(
+        merges=(Merge((rows[dup1], rows[dup2]), "The user led the five-person consulting club project."),),
+        supersedes=(Supersede(rows[old], rows[new]),),
+        drops=(rows[minor],),
+    )
+    return plan, dict(dup1=dup1, dup2=dup2, old=old, new=new, minor=minor, s2=str(s2))
+
+
+def test_apply_merges_supersedes_and_drops_in_one_transaction(db):
+    conn, a, _ = db
+    plan, ids = _plan_for(conn, a)
+    with as_user(conn, a):
+        counts = apply_compaction(conn, a, plan, [axis(0)], [])
+    assert (counts.merges, counts.merged, counts.supersedes, counts.drops, counts.skipped) == (1, 2, 1, 1, 0)
+    merged = superseded_by(conn, ids["dup1"])
+    assert merged not in (None, "gone") and superseded_by(conn, ids["dup2"]) == merged
+    row = row_of(conn, a, merged)
+    assert (row.text, row.importance, row.kind) == ("The user led the five-person consulting club project.", 4, "story")
+    assert row.source_turns == ("s1:t02", "s2:t04") and row.entities == ("Consulting club",)
+    assert superseded_by(conn, ids["old"]) == ids["new"] and superseded_by(conn, ids["new"]) is None
+    assert superseded_by(conn, ids["minor"]) == "gone"
+
+
+def test_apply_skips_an_action_whose_memory_changed_since_the_plan(db):
+    conn, a, _ = db
+    plan, ids = _plan_for(conn, a)
+    conn.execute("delete from public.memories where id = %s", (ids["dup2"],))  # deleted on What Wren knows meanwhile
+    conn.execute("update public.memories set text = 'Velloway moved it to Monday.' where id = %s", (ids["new"],))
+    with as_user(conn, a):
+        counts = apply_compaction(conn, a, plan, [axis(0)], [])
+    assert (counts.merges, counts.supersedes, counts.drops, counts.skipped) == (0, 0, 1, 2)
+    assert superseded_by(conn, ids["dup1"]) is None and superseded_by(conn, ids["old"]) is None
+
+
+def test_apply_as_another_user_changes_nothing(db):
+    conn, a, b = db
+    plan, ids = _plan_for(conn, a)
+    with as_user(conn, b):
+        counts = apply_compaction(conn, a, plan, [axis(0)], [])
+    assert (counts.merges, counts.supersedes, counts.drops, counts.skipped) == (0, 0, 0, 3)
+    assert all(superseded_by(conn, ids[k]) is None for k in ("dup1", "dup2", "old", "new", "minor"))
+
+
+def test_a_merged_memory_keeps_the_latest_last_used_at_and_the_newest_session(db):
+    conn, a, _ = db
+    plan, ids = _plan_for(conn, a)
+    conn.execute("update public.memories set last_used_at = %s where id = %s", (NOV, ids["dup1"]))
+    plan = Plan(merges=(Merge((row_of(conn, a, ids["dup1"]), row_of(conn, a, ids["dup2"])), "Merged."),))
+    with as_user(conn, a):
+        apply_compaction(conn, a, plan, [axis(0)], [])
+    merged = row_of(conn, a, superseded_by(conn, ids["dup1"]))
+    assert merged.last_used_at == NOV and merged.source_session == ids["s2"]
+
+
+def test_dropping_a_memory_drops_the_versions_it_replaced(db):
+    conn, a, _ = db
+    s = _session(conn, a, 8)
+    older = remember(conn, a, s, "The user drinks lattes.", axis(8), importance=1)
+    minor = remember(conn, a, s, "The user drinks oat milk lattes.", axis(8), importance=1)
+    conn.execute("update public.memories set superseded_by = %s where id = %s", (minor, older))
+    with as_user(conn, a):
+        counts = apply_compaction(conn, a, Plan(drops=(row_of(conn, a, minor),)), [], [])
+    assert counts.drops == 1
+    assert superseded_by(conn, minor) == "gone" and superseded_by(conn, older) == "gone"  # not current again
+
+
+def test_due_followups_marks_a_past_current_row_within_thirty_days_once(db):
+    conn, a, _ = db
+    due = interview(conn, a, "Velloway Analytics", date(2026, 11, 10), time(14, 0))
+    interview(conn, a, "Too Long Ago", date(2026, 10, 15), time(14, 0))
+    interview(conn, a, "Still Ahead", date(2026, 11, 25), time(14, 0))
+    interview(conn, a, "Asked Already", date(2026, 11, 12), None, followup="asked")
+    replaced = interview(conn, a, "Velloway Analytics", date(2026, 11, 9), time(14, 0))
+    conn.execute("update public.pipeline set superseded_by = %s where id = %s", (due, replaced))
+    assert due_followups(conn, a, NOV, FOLLOWUP_WITHIN) == [due]
+    with as_user(conn, a):
+        counts = apply_compaction(conn, a, Plan(), [], [due])
+    assert counts.followups == 1
+    assert due_followups(conn, a, NOV, FOLLOWUP_WITHIN) == []
+
+
+def test_due_followups_skips_a_row_a_later_memory_names(db):
+    conn, a, _ = db
+    row = interview(conn, a, "Sprout Social", date(2026, 10, 10), time(14, 0))
+    before, after = _session(conn, a, 9), _session(conn, a, 12)
+    remember(conn, a, before, "The user is prepping for Sprout.", axis(0), entities=("Sprout Social",))
+    now = datetime(2026, 10, 20, 18, tzinfo=UTC)
+    assert due_followups(conn, a, now, FOLLOWUP_WITHIN) == [row]
+    remember(conn, a, after, "The Sprout screen went well.", axis(1), kind="episode", entities=("sprout social",))
+    assert due_followups(conn, a, now, FOLLOWUP_WITHIN) == []
+
+
+def test_due_followups_counts_a_row_with_no_time_as_the_end_of_its_day(db):
+    conn, a, _ = db
+    conn.execute("insert into public.profiles (user_id, timezone) values (%s, 'Pacific/Auckland')", (a,))
+    row = interview(conn, a, "Quillbase", date(2026, 11, 10), None)  # a take-home due on the 10th, Auckland time
+    eleven_pm = datetime(2026, 11, 10, 10, 0, tzinfo=UTC)  # 11 pm on the 10th in Auckland (UTC+13)
+    assert due_followups(conn, a, eleven_pm, FOLLOWUP_WITHIN) == []
+    assert due_followups(conn, a, eleven_pm + timedelta(hours=1, minutes=30), FOLLOWUP_WITHIN) == [row]
+
+
+def test_compact_user_end_to_end_with_a_fake_judge(db):
+    conn, a, _ = db
+    s1, s2 = _session(conn, a, 8), _session(conn, a, 12)
+    first = remember(conn, a, s1, "The user led the consulting club project.", axis(0))
+    second = remember(conn, a, s2, "The user led the consulting club project of five.", axis(0, 0.1))
+    prompts = []
+
+    def judge(prompt):
+        prompts.append(prompt)
+        return Judgement(groups=[GroupJudgement(group="G1", merges=[MergeJudgement(members=["M1", "M2"], text="Merged.")], supersedes=[])])
+
+    report, plan = compact_user(conn, a, now=NOV, judge=judge, embed=lambda texts: [axis(0) for _ in texts],
+                                apply=True, tracked_since=None, writing=lambda: as_user(conn, a))
+    assert len(prompts) == 1 and (report.groups, report.merges, report.merged, report.skipped) == (1, 1, 2, 0)
+    merged = superseded_by(conn, first)
+    assert superseded_by(conn, second) == merged and row_of(conn, a, merged).text == "Merged."
