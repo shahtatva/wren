@@ -121,13 +121,28 @@ One user, 15 memories, one group of 3 at 0.80. Gemini proposed no change, and no
 
 ### E4
 
-(Filled in after the run.)
+**Not logged yet.** On 2026-12-12, Gemini Flash answered "503 high demand" and then 429 through every retry, so no run finished and nothing partial was logged. After that, the final review's prompt rewrite voided the three judgements that had been cached. About 33 judge calls remain, from the same 20 a day that live extraction uses, so the run takes about two days. Resume it from the repo root with `voice/.venv` active:
+
+    python -m evals.run --experiment E4 --change "compaction at SIMILARITY 0.80: merge = nightly merge and supersede after each eval day; nightly = merge plus drops 31 days after the last session (no usage recorded, worst case)"
+
+Read the result as a check that compaction does no harm, at a ceiling. E1 atomic already scores recall@5 1.0 and a stale-fact rate of 0, so E4 can only tie or regress on those two numbers. Its gain shows in the memory count. Scoring is by turns, and a merged memory cites every turn its members cited, so E4 can't tell when a merged text loses a gold detail. A text-level check would close that gap: a probe's gold names and numbers must appear in a top-5 memory's text. It changes what results.csv measures, so it's the owner's call.
+
+## Changes after the final review
+
+- **"Talked about since" for follow-ups also counts:**
+  - A pipeline row that came from a session after the event. Extraction writes pipeline news to the pipeline, never to memories.
+  - A later session that isn't extracted yet. Until it's extracted, the follow-up waits.
+
+  Interviews from before this ships are never marked, because the opener asked about recent ones before then and nothing recorded it. `--show` lists the follow-ups it would mark or settle.
+- **A newer memory that corrects one detail of a fuller one is merged, not superseded,** so the rest of the story stays. Supersede is for full replacements. A fact that is still true, such as a rejection followed by a new opening, is never hidden. The prompt's examples no longer mirror the eval set's answers, and a test checks that.
+- **The live pipeline read takes `followup` through `to_jsonb`.** Code deployed before its migration reads the column as null instead of failing every session start. The deploy order below still holds.
+- **An owner's edit on "What Wren knows" counts as a use**, so compaction never drops a memory they fixed by hand.
 
 ## Deploy
 
 Order matters:
 
-1. **Push the migration first:** `npx supabase@2.121.0 db push --db-url "$DATABASE_URL"`. The live opener reads `pipeline.followup` at every session start, so master must not reach Render before the column exists.
+1. **Push the migration first:** `npx supabase@2.121.0 db push --db-url "$DATABASE_URL"`. Sessions still open without the column, because the read tolerates its absence. Until it exists, though, the opener can't mark what it asked and the nightly job fails on it.
 2. **Set `USAGE_TRACKING_SHIPPED`** (`voice/app/voice/tuning.py`) to the day master is pushed, or later. A memory created before replies stamp their use must never count as unused.
 3. **Push master.** Render redeploys `voice/`, and replies start stamping use.
 4. **Add the repo secrets** `DATABASE_URL` and `GEMINI_API_KEY`. The nightly run is a dry run.
