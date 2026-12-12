@@ -84,6 +84,23 @@ class FeedbackNote:
 
 
 @dataclass(frozen=True)
+class MemoryRow:
+    """A current memory, as compaction reads it. said_at is when its session started, or when it was saved if that
+    session is gone. last_used_at is the last time a reply had it in its context (types.Used)."""
+
+    id: str
+    kind: str
+    text: str
+    entities: tuple[str, ...]
+    importance: int
+    source_turns: tuple[str, ...]
+    source_session: str | None
+    said_at: datetime
+    created_at: datetime
+    last_used_at: datetime | None
+
+
+@dataclass(frozen=True)
 class Used:
     """What a saved turn used: the memories retrieval put in its context, and the pipeline row its opener asked
     about. Saving the turn stamps them (last_used_at, and followup = 'asked'), so compaction can tell what's unused."""

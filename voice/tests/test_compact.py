@@ -1,0 +1,134 @@
+from datetime import datetime, timedelta, timezone
+
+from app.memory.compact import (
+    DROP_AFTER,
+    MAX_MERGED_CHARS,
+    GroupJudgement,
+    Judgement,
+    Merge,
+    MergeJudgement,
+    SupersedeJudgement,
+    droppable,
+    group_pairs,
+    judge_prompt,
+    plan_actions,
+)
+from app.memory.types import MemoryRow
+
+UTC = timezone.utc
+DAY0 = datetime(2026, 10, 1, 18, tzinfo=UTC)
+
+
+def mem(id, text="The user led the consulting club project.", *, kind="story", importance=3, day=0, entities=(),
+        turns=(), session=None, used=None, created=None) -> MemoryRow:
+    said = DAY0 + timedelta(days=day)
+    return MemoryRow(id, kind, text, tuple(entities), importance, tuple(turns), session or f"s{day}", said,
+                     created or said, used)
+
+
+def judged(*groups: GroupJudgement) -> Judgement:
+    return Judgement(groups=list(groups))
+
+
+def group(name, merges=(), supersedes=()) -> GroupJudgement:
+    return GroupJudgement(
+        group=name,
+        merges=[MergeJudgement(members=list(members), text=text) for members, text in merges],
+        supersedes=[SupersedeJudgement(old=old, new=new) for old, new in supersedes],
+    )
+
+
+def test_pairs_join_into_groups_and_oversized_groups_are_counted_not_returned():
+    assert group_pairs([("a", "b"), ("b", "c"), ("d", "e")], max_size=2) == ([["d", "e"]], 1)
+    assert group_pairs([("e", "d"), ("b", "a"), ("c", "b")]) == ([["a", "b", "c"], ["d", "e"]], 0)
+    assert group_pairs([]) == ([], 0)
+
+
+def test_the_prompt_labels_every_memory_and_shows_no_ids():
+    a = mem("0b8d1f4e-aaaa", "The user cut donor churn by 12 percent.", day=0, importance=4, entities=("Corvid",))
+    b = mem("0b8d1f4e-bbbb", "The user cut donor churn by 15 percent.", day=7)
+    c = mem("0b8d1f4e-cccc", "Velloway moved the screen to Friday.", kind="episode", day=3)
+    prompt, labels = judge_prompt([[a, b], [c]])
+    assert labels == {"M1": a, "M2": b, "M3": c}
+    assert "G1\n[M1] story · said 2026-10-01 · importance 4 · The user cut donor churn by 12 percent." in prompt
+    assert "[M2] story · said 2026-10-08 · importance 3 · The user cut donor churn by 15 percent." in prompt
+    assert "G2\n[M3] episode · said 2026-10-04 · importance 3 · Velloway moved the screen to Friday." in prompt
+    assert "0b8d1f4e" not in prompt and "Corvid" not in prompt
+
+
+def labelled(*groups):
+    prompt, labels = judge_prompt([list(g) for g in groups])
+    return [list(g) for g in groups], labels
+
+
+def test_plan_refuses_unknown_and_cross_group_labels():
+    a, b, c, d = mem("a"), mem("b", day=1), mem("c", day=2), mem("d", day=3)
+    groups, labels = labelled([a, b], [c, d])
+    merges, supersedes, refused = plan_actions(groups, labels, judged(
+        group("G1", merges=[(["M1", "M9"], "The user led it.")], supersedes=[("M2", "M3")]),
+        group("G2", supersedes=[("M3", "M4")]),
+    ))
+    assert merges == [] and supersedes == [(c, d)] and refused == 2
+
+
+def test_plan_uses_each_memory_once_first_action_wins():
+    a, b, c = mem("a"), mem("b", day=1), mem("c", day=2)
+    groups, labels = labelled([a, b, c])
+    merges, supersedes, refused = plan_actions(groups, labels, judged(
+        group("G1", merges=[(["M1", "M2"], "The user led the consulting club project.")],
+              supersedes=[("M2", "M3"), ("M1", "M3")]),
+    ))
+    assert [m.members for m in merges] == [(a, b)] and supersedes == [] and refused == 2
+
+
+def test_a_supersede_needs_the_new_memory_said_strictly_later():
+    old, new = mem("old", day=0), mem("new", day=5)
+    same_a, same_b = mem("x", day=2, session="s"), mem("y", day=2, session="s")
+    groups, labels = labelled([old, new], [same_a, same_b])
+    _, supersedes, refused = plan_actions(groups, labels, judged(
+        group("G1", supersedes=[("M2", "M1")]),  # "new" is the older one
+        group("G2", supersedes=[("M3", "M4")]),  # the same session
+    ))
+    assert supersedes == [] and refused == 2
+    _, supersedes, refused = plan_actions(groups, labels, judged(group("G1", supersedes=[("M1", "M2")])))
+    assert supersedes == [(old, new)] and refused == 0
+
+
+def test_a_merge_needs_two_members_and_a_text_of_at_most_300_characters():
+    a, b, c, d = mem("a"), mem("b", day=1), mem("c", day=2), mem("d", day=3)
+    groups, labels = labelled([a, b, c, d])
+    merges, _, refused = plan_actions(groups, labels, judged(group("G1", merges=[
+        (["M1"], "Only one member."),
+        (["M1", "M1"], "The same member twice."),
+        (["M2", "M3"], "   "),
+        (["M3", "M4"], "x" * (MAX_MERGED_CHARS + 1)),
+        (["M1", "M2"], "  The user led   the project.  "),
+    ])))
+    assert refused == 4
+    assert [(m.members, m.text) for m in merges] == [((a, b), "The user led the project.")]
+
+
+def test_a_merge_takes_the_highest_importance_union_of_entities_and_turns_and_the_newest_session():
+    used_late, used_early = DAY0 + timedelta(days=20), DAY0 + timedelta(days=9)
+    a = mem("a", importance=2, day=0, entities=("Corvid Labs", "Tableau"), turns=("s0:t02",), session="s0", used=used_early)
+    b = mem("b", importance=4, day=6, entities=("corvid labs", "Priya"), turns=("s6:t03", "s0:t02"), session="s6")
+    c = mem("c", importance=1, day=3, entities=(), turns=("s3:t01",), session="s3", used=used_late)
+    merge = Merge((a, b, c), "The user built a Tableau dashboard for Corvid Labs.")
+    assert merge.kind == "story" and merge.importance == 4
+    assert merge.entities == ("Corvid Labs", "Tableau", "Priya")
+    assert merge.source_turns == ("s0:t02", "s6:t03", "s3:t01")
+    assert merge.source_session == "s6" and merge.said_at == b.said_at
+    assert merge.last_used_at == used_late
+    assert Merge((mem("p"), mem("q", day=1)), "t").last_used_at is None
+
+
+def test_droppable_needs_low_importance_no_use_thirty_days_and_tracked_creation():
+    now = DAY0 + DROP_AFTER
+    tracked = DAY0 - timedelta(days=1)
+    minor = mem("m", importance=2, day=0)
+    assert droppable(minor, now, tracked)  # exactly thirty days
+    assert droppable(minor, now, None)  # None: every memory's use was tracked
+    assert not droppable(mem("m", importance=3), now, tracked)
+    assert not droppable(mem("m", importance=1, used=DAY0 + timedelta(days=2)), now, tracked)
+    assert not droppable(minor, now - timedelta(seconds=1), tracked)
+    assert not droppable(mem("m", importance=1, created=tracked - timedelta(days=1)), now, tracked)
