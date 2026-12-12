@@ -1261,3 +1261,13 @@ def test_an_opening_with_any_other_lead_marks_nothing_asked():
     timing = TurnTiming(1, "checkin", "opening")
     opening_out(FakeChat([FITS]), timing)  # coming up: Sprout's screen tomorrow
     assert timing.asked_about is None
+
+
+def test_a_due_follow_up_is_never_said_to_be_since_the_last_session():
+    # A follow-up can come from before the last session: that's the case the seven-day rule misses.
+    went = PipelineEntry("Velloway Analytics", "BDR", "recruiter screen", date(2026, 10, 2), time(14, 0), None,
+                         id="p7", followup="due")
+    content = opening_prompt(followups=(went,))
+    assert "It hasn't come up since: Velloway Analytics" in content and "Since your last session" not in content
+    since = PipelineEntry("Velloway Analytics", "BDR", "recruiter screen", date(2026, 10, 15), time(14, 0), None)
+    assert "Since your last session, they had this: Velloway Analytics" in opening_prompt(recent=(since,))

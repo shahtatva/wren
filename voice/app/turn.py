@@ -270,7 +270,12 @@ def _opening_lines(lead: Lead, today: date) -> list[str]:
             "- Introduce yourself by name and say plainly that you're an AI, in a few words. Then ask one question"
             " about their search."
         ),
-        "how_did_it_go": f"- Since your last session, they had this: {entry} Open by asking how it went.",
+        "how_did_it_go": (
+            # A follow-up compaction marked can be from before the last session: it just never came up.
+            f"- They had this. It hasn't come up since: {entry} Open by asking how it went."
+            if lead.event is not None and lead.event.followup == "due"
+            else f"- Since your last session, they had this: {entry} Open by asking how it went."
+        ),
         "same_day": f"- What you worked on earlier today: {summary} Open by offering to keep going on it.",
         "coming_up": (
             f"- Coming up soonest: {entry} Use two short sentences. First name it and its day, but not the time."
