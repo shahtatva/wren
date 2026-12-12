@@ -18,8 +18,9 @@ export const SECTIONS: readonly Section[] = [
 
 export const COPY = {
   intro: "Everything Wren remembers about you. Edit or delete anything. Changes count from your next message.",
-  // Until live extraction lands (spec: "Decided by the owner"). The extraction work deletes it.
-  notSavingYet: "Wren doesn't save memories from your talks yet, so most of this page stays empty for now. You can fill in About you today.",
+  // While the last talk is still being saved (session-end extraction), and once the page stops reading again.
+  saving: "Wren is still saving your last talk. This page updates when it's done.",
+  stillSaving: "Still saving your last talk. Check back in a few minutes.",
   empty: "Nothing here yet.",
   notSet: "Not set",
   loading: "Loading what Wren knows.",
@@ -130,8 +131,15 @@ export function counts(knows: Knows): Record<SectionId, number> {
 }
 
 /** Whether the not-saving-yet line shows: only with no memories and no interviews, so it's never wrong beside real ones. */
-export function nothingSaved(knows: Knows): boolean {
-  return knows.pipeline.length === 0 && knows.memories.length === 0;
+/** While a talk is still being saved, the page reads again this often, for up to this long. */
+export const SAVING_POLL_MS = 10_000;
+export const SAVING_POLL_LIMIT_MS = 180_000;
+
+/** The line under the intro: the saving copy while the last talk is being saved, the still-saving copy once the
+ * page has stopped reading again, and nothing when it's done. */
+export function savingLine(saving: boolean, elapsedMs: number): string | null {
+  if (!saving) return null;
+  return elapsedMs >= SAVING_POLL_LIMIT_MS ? COPY.stillSaving : COPY.saving;
 }
 
 /** Whether typed roles fit what the voice server takes (at most 10, each at most 100 characters), so Save

@@ -311,10 +311,11 @@ def pipeline_between(
 PROFILE_FIELDS = ("display_name", "summary", "target_roles")
 
 
-def load_knows(conn: psycopg.Connection, user_id: UUID, *, schema: str = "public") -> Knows:
+def load_knows(conn: psycopg.Connection, user_id: UUID, *, saving_window_s: float = 0.0, schema: str = "public") -> Knows:
     """Everything the "What Wren knows" page shows: the profile, the current interviews with the dates
     they replaced, and the current memories, newest first. Each item carries its session's mode and start,
-    or, when that session is gone, when the item was saved."""
+    or, when that session is gone, when the item was saved. saving says a session with a user turn ended within
+    saving_window_s and isn't extracted yet, so the page can say it's still being saved."""
     profile = load_profile(conn, user_id, schema=schema)
     query = sql.SQL(
         "select m.id, m.kind, m.text, s.mode, coalesce(s.started_at, m.created_at) as dated_at from {memories} m "
@@ -327,7 +328,12 @@ def load_knows(conn: psycopg.Connection, user_id: UUID, *, schema: str = "public
         for id, kind, text, mode, at in conn.execute(query, (user_id,)).fetchall()
     )
     timezone = profile.timezone if profile else "UTC"
-    return Knows(timezone, profile, tuple(_interviews(conn, user_id, schema)), memories)
+    saving_query = sql.SQL(
+        "select exists (select 1 from {} where user_id = %s and extracted_at is null and ended_at is not null"
+        " and ended_at > now() - make_interval(secs => %s) and transcript @> '[{{\"speaker\": \"user\"}}]'::jsonb)"
+    ).format(sql.Identifier(schema, "sessions"))
+    saving = saving_window_s > 0 and conn.execute(saving_query, (user_id, saving_window_s)).fetchone()[0]
+    return Knows(timezone, profile, tuple(_interviews(conn, user_id, schema)), memories, bool(saving))
 
 
 def _interviews(conn: psycopg.Connection, user_id: UUID, schema: str, only: UUID | None = None) -> list[KnownInterview]:

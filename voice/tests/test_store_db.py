@@ -699,3 +699,25 @@ def test_resume_session_reopens_only_an_unextracted_session(db):
     with as_user(conn, b):
         assert resume_session(conn, live) is None  # not b's
     assert _session_row(conn, live)[2] is None and _session_row(conn, done)[2] == NOW
+
+
+def test_knows_is_saving_only_for_a_recently_ended_unextracted_session(db):
+    conn, a, b = db
+    now = conn.execute("select now()").fetchone()[0]  # the test's transaction time, which now() in SQL reads
+
+    def saving(user):
+        with as_user(conn, user):
+            return load_knows(conn, user, saving_window_s=600.0).saving
+
+    assert saving(a) is False  # no session at all
+    _talk(conn, a, started=now - timedelta(minutes=40))  # still open: ended_at is null
+    _talk(conn, a, started=now - timedelta(minutes=30), ended=now - timedelta(minutes=11))  # ended too long ago
+    _talk(conn, a, started=now - timedelta(minutes=9), ended=now - timedelta(minutes=1), extracted=now)  # done
+    _talk(conn, a, started=now - timedelta(minutes=9), ended=now - timedelta(minutes=1), transcript=TALK[:1])  # Wren only
+    assert saving(a) is False
+    _talk(conn, b, started=now - timedelta(minutes=9), ended=now - timedelta(minutes=1))
+    assert saving(a) is False and saving(b) is True  # b's session isn't a's
+    _talk(conn, a, started=now - timedelta(minutes=5), ended=now - timedelta(minutes=1))
+    assert saving(a) is True
+    with as_user(conn, a):
+        assert load_knows(conn, a).saving is False  # no window given: never saving

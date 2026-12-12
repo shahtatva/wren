@@ -16,7 +16,8 @@ export type InterviewFields = { company: string; role: string | null; stage: str
 export type KnownInterview = InterviewFields & { id: string; source: Source; moved_from: { next_date: string | null; next_time: string | null }[] };
 export type KnownProfile = { display_name: string | null; summary: string; target_roles: string[] };
 export type ProfileKey = keyof KnownProfile;
-export type Knows = { timezone: string; profile: KnownProfile | null; pipeline: KnownInterview[]; memories: KnownMemory[] };
+/** saving: a talk that ended moments ago is still being saved, so the page says so and reads again. */
+export type Knows = { timezone: string; profile: KnownProfile | null; pipeline: KnownInterview[]; memories: KnownMemory[]; saving: boolean };
 
 export type Outcome<T> =
   | { ok: true; value: T }
@@ -49,8 +50,10 @@ export class KnowsApi {
     this.token = options.token ?? (() => auth.getAccessToken());
   }
 
-  load(): Promise<Outcome<Knows>> {
-    return this.call("GET", "/knows");
+  async load(): Promise<Outcome<Knows>> {
+    const outcome = await this.call<Knows>("GET", "/knows");
+    // A voice server from before the saving line doesn't send it: nothing is being saved.
+    return outcome.ok ? { ok: true, value: { ...outcome.value, saving: outcome.value.saving === true } } : outcome;
   }
 
   editMemory(id: string, text: string): Promise<Outcome<KnownMemory>> {

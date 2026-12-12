@@ -112,6 +112,7 @@ def _knows(knows: Knows) -> dict:
         "profile": _profile(knows.profile),
         "pipeline": [_interview(interview) for interview in knows.pipeline],
         "memories": [_memory(memory) for memory in knows.memories],
+        "saving": knows.saving,
     }
 
 

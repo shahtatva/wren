@@ -293,7 +293,8 @@ class PostgresMemory:
         return asyncio.to_thread(self._run, work)
 
     async def knows(self, user_id):
-        return await self._as_user(user_id, lambda conn: store.load_knows(conn, user_id))
+        window = self._tuning.knows_saving_window_s
+        return await self._as_user(user_id, lambda conn: store.load_knows(conn, user_id, saving_window_s=window))
 
     async def edit_memory(self, user_id, memory_id, text):
         # Embed first: if the embedding call fails, nothing has changed.

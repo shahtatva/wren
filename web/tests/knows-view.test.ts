@@ -3,15 +3,15 @@ import { test } from "node:test";
 
 import type { KnownInterview, Knows } from "../lib/knows-api.ts";
 import {
-  SECTIONS, counts, interviewLine, interviewTitle, memoriesIn, movedFrom, nothingSaved, orderInterviews, parseRoles, profileRows, rolesFit, sourceLabel,
-  todayIn, whenLabel,
+  COPY, SAVING_POLL_LIMIT_MS, SAVING_POLL_MS, SECTIONS, counts, interviewLine, interviewTitle, memoriesIn, movedFrom, orderInterviews,
+  parseRoles, profileRows, rolesFit, savingLine, sourceLabel, todayIn, whenLabel,
 } from "../lib/knows-view.ts";
 
 // A plain date read as UTC midnight shows the day before in Chicago, so this file runs there (Review Focus 2).
 process.env.TZ = "America/Chicago";
 
 const SOURCE = { mode: "checkin" as const, at: "2026-11-10T18:00:00+00:00" };
-const EMPTY: Knows = { timezone: "America/Chicago", profile: null, pipeline: [], memories: [] };
+const EMPTY: Knows = { timezone: "America/Chicago", profile: null, pipeline: [], memories: [], saving: false };
 const interview = (id: string, next_date: string | null, next_time: string | null = null, moved_from: KnownInterview["moved_from"] = []): KnownInterview => ({
   id, company: "Sprout Social", role: null, stage: "recruiter screen", next_date, next_time, notes: null, source: SOURCE, moved_from,
 });
@@ -77,13 +77,11 @@ test("About you lists name, background, roles and the time zone, and only the fi
   ]);
 });
 
-test("counts and the not-saving-yet line follow what's there", () => {
-  assert.equal(nothingSaved(EMPTY), true);
+test("counts follow what's there", () => {
   const knows: Knows = {
     ...EMPTY, profile: { display_name: "Maya", summary: "", target_roles: [] }, pipeline: [interview("a", null)],
     memories: [{ id: "m", kind: "vibe", text: "Tired after a long week.", source: SOURCE }],
   };
-  assert.equal(nothingSaved(knows), false);
   assert.deepEqual(counts(knows), { about: 1, interviews: 1, stories: 0, feedback: 0, moments: 0, lately: 1 });
 });
 
@@ -117,4 +115,15 @@ test("roles fit what the server takes: at most 10, each at most 100 characters",
   assert.equal(rolesFit(roles(11)), false);
   assert.equal(rolesFit("x".repeat(100)), true);
   assert.equal(rolesFit("x".repeat(101)), false);
+});
+
+test("savingLine is the saving copy while saving, the still-saving copy after the limit, and null when done", () => {
+  assert.equal(SAVING_POLL_MS, 10_000);
+  assert.equal(SAVING_POLL_LIMIT_MS, 180_000);
+  assert.equal(savingLine(true, 0), COPY.saving);
+  assert.equal(savingLine(true, SAVING_POLL_LIMIT_MS - 1), COPY.saving);
+  assert.equal(savingLine(true, SAVING_POLL_LIMIT_MS), COPY.stillSaving);
+  assert.equal(savingLine(false, 0), null);
+  assert.equal(savingLine(false, SAVING_POLL_LIMIT_MS * 2), null);
+  assert.ok(!("notSavingYet" in COPY), "the line that said memories aren't saved yet is gone");
 });

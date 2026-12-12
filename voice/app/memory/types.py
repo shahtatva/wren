@@ -139,3 +139,4 @@ class Knows:
     profile: Profile | None
     pipeline: tuple[KnownInterview, ...]
     memories: tuple[KnownMemory, ...]  # current only, newest first
+    saving: bool = False  # a talk that ended moments ago is still being extracted: the page says so and reads again

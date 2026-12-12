@@ -1,7 +1,8 @@
 // The /knows API as the page sees it. `who` is whose sign-in the next request carries;
 // A answers at once, B answers only when the test resolves it (a slow GET /knows to Render).
 "use strict";
-const state = { who: "A", calls: [], pendingB: [], writes: [] };
+// `script`, when it has answers, is what the next loads return, one each, whoever asks.
+const state = { who: "A", calls: [], pendingB: [], writes: [], script: [] };
 const data = {
   A: {
     timezone: "UTC",
@@ -22,6 +23,7 @@ const data = {
 const knowsApi = {
   load() {
     state.calls.push(state.who);
+    if (state.script.length) return Promise.resolve({ ok: true, value: state.script.shift() });
     if (state.who === "A") return Promise.resolve({ ok: true, value: data.A });
     return new Promise((resolve) => state.pendingB.push(() => resolve({ ok: true, value: data.B })));
   },

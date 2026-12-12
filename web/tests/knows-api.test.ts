@@ -5,7 +5,7 @@ import { TokenUnavailable } from "../lib/auth.ts";
 import { KnowsApi } from "../lib/knows-api.ts";
 
 const BASE = "http://voice.test";
-const KNOWS = { timezone: "UTC", profile: null, pipeline: [], memories: [] };
+const KNOWS = { timezone: "UTC", profile: null, pipeline: [], memories: [], saving: false };
 type Call = { method: string; url: string; body: unknown; authorization: string | null };
 
 // The voice server's /knows routes: every request answers from `answer`.
@@ -83,4 +83,15 @@ test("editProfile sends only the fields it's given", async () => {
   const s = server(() => ({ status: 200, body: { display_name: null, summary: "", target_roles: [] } }));
   await api(s).editProfile({ summary: "" });
   assert.deepEqual(s.calls[0].body, { summary: "" });
+});
+
+test("knows-api parses saving and defaults it to false when absent", async () => {
+  const saving = server(() => ({ status: 200, body: { ...KNOWS, saving: true } }));
+  assert.deepEqual(await api(saving).load(), { ok: true, value: { ...KNOWS, saving: true } });
+  const older: Partial<typeof KNOWS> = { ...KNOWS };
+  delete older.saving; // a voice server from before the saving line
+  const old = server(() => ({ status: 200, body: older }));
+  assert.deepEqual(await api(old).load(), { ok: true, value: { ...KNOWS, saving: false } });
+  const odd = server(() => ({ status: 200, body: { ...KNOWS, saving: "yes" } }));
+  assert.deepEqual(await api(odd).load(), { ok: true, value: { ...KNOWS, saving: false } });
 });

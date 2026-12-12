@@ -6,7 +6,8 @@ import { Bird } from "@/lib/bird";
 import { knowsApi, type InterviewFields, type KnownProfile, type Knows, type Outcome, type ProfileKey } from "@/lib/knows-api";
 import { CLOSED, formAfter } from "@/lib/knows-form";
 import {
-  COPY, SECTIONS, counts, memoriesIn, nothingSaved, orderInterviews, parseRoles, profileRows, todayIn, type SectionId,
+  COPY, SAVING_POLL_LIMIT_MS, SAVING_POLL_MS, SECTIONS, counts, memoriesIn, orderInterviews, parseRoles, profileRows,
+  savingLine, todayIn, type SectionId,
 } from "@/lib/knows-view";
 import { FOCUS, OUTLINE, QUIET } from "@/lib/ui";
 import { InterviewItem, MemoryItem, ProfileItem, type Controls } from "./items";
@@ -37,6 +38,8 @@ function Chevron() {
 export function WhatWrenKnows() {
   const [page, setPage] = useState<Page>({ state: "loading" });
   const [attempt, setAttempt] = useState(0);
+  // Since when the page has seen the last talk still being saved, and when it last looked. Null when nothing is.
+  const [lastTalk, setLastTalk] = useState<{ from: number; at: number } | null>(null);
   const [form, dispatch] = useReducer(formAfter, CLOSED);
   const inFlight = useRef(false); // one change on its way at a time, even between two quick taps
   const focusNext = useRef<string | null>(null); // a heading to focus once the page has re-rendered
@@ -47,7 +50,11 @@ export function WhatWrenKnows() {
     let live = true;
     knowsApi.load().then((outcome) => {
       if (!live) return;
-      if (outcome.ok) setPage({ state: "ready", knows: outcome.value, today: todayIn(outcome.value.timezone, new Date()) });
+      if (outcome.ok) {
+        const now = Date.now();
+        setPage({ state: "ready", knows: outcome.value, today: todayIn(outcome.value.timezone, new Date(now)) });
+        setLastTalk((since) => (outcome.value.saving ? { from: since?.from ?? now, at: now } : null));
+      }
       else if (outcome.reason === "signed-out" || outcome.reason === "refused") setPage({ state: outcome.reason, message: outcome.message });
       else setPage({ state: "failed" });
     });
@@ -62,9 +69,24 @@ export function WhatWrenKnows() {
     () => () => {
       dispatch({ type: "reset" });
       setPage({ state: "loading" });
+      setLastTalk(null);
     },
     [],
   );
+
+  // While the last talk is still being saved, read the page again every SAVING_POLL_MS, for up to
+  // SAVING_POLL_LIMIT_MS. Hiding the page stops it.
+  const readAgain = page.state === "ready" && lastTalk !== null && lastTalk.at - lastTalk.from < SAVING_POLL_LIMIT_MS;
+  useEffect(() => {
+    if (!readAgain || lastTalk === null) return;
+    const timer = setTimeout(() => {
+      const at = Date.now();
+      if (at - lastTalk.from < SAVING_POLL_LIMIT_MS) setAttempt((n) => n + 1);
+      else setLastTalk({ ...lastTalk, at }); // stop, and say to check back
+    }, SAVING_POLL_MS);
+    return () => clearTimeout(timer);
+  }, [readAgain, lastTalk]);
+  const savingNote = page.state === "ready" && lastTalk !== null ? savingLine(page.knows.saving, lastTalk.at - lastTalk.from) : null;
 
   useEffect(() => {
     if (focusNext.current) document.getElementById(focusNext.current)?.focus();
@@ -126,8 +148,10 @@ export function WhatWrenKnows() {
           </svg>
         </div>
         <p className="mt-4 max-w-[34ch] text-[17px] leading-[1.45]">{COPY.intro}</p>
-        {page.state === "ready" && nothingSaved(page.knows) ? (
-          <p className="mt-3 max-w-[34ch] text-[15px] leading-[1.45]">{COPY.notSavingYet}</p>
+        {savingNote ? (
+          <p role="status" className="mt-3 max-w-[34ch] text-[15px] leading-[1.45]">
+            {savingNote}
+          </p>
         ) : null}
       </header>
     </>

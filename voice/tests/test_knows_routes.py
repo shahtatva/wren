@@ -41,9 +41,11 @@ class KnowsMemory(NoMemory):
         if self.fail:
             raise self.fail
 
+    knows_now = KNOWS
+
     async def knows(self, user_id):
         self._call("knows", user_id)
-        return KNOWS
+        return self.knows_now
 
     async def edit_memory(self, user_id, memory_id, text):
         self._call("edit_memory", user_id, memory_id, text)
@@ -111,7 +113,16 @@ def test_get_knows_returns_the_profile_the_interviews_and_the_memories():
             "id": MEMORY.id, "kind": "feedback", "text": "The user ends the consulting story on the result.",
             "source": {"mode": "mock", "at": "2026-11-10T18:00:00+00:00"},
         }],
+        "saving": False,
     }
+
+
+def test_knows_answers_saving():
+    # While the last talk is still being extracted, the page says so and reads again.
+    with serve() as server:
+        server.memory.knows_now = replace(KNOWS, saving=True)
+        response = server.call("GET", "/knows")
+    assert response.status_code == 200 and response.json()["saving"] is True
 
 
 @pytest.mark.parametrize("method, path, body", ROUTES)
