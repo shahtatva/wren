@@ -42,3 +42,13 @@ test("a typed message has the voice server's cap", () => {
   assert.equal(MESSAGE_MAX, Number(cap[1]));
   assert.ok(MESSAGE_MAX >= 6000, "a long pasted job description fits");
 });
+
+test("the server's mute reaches the page, and nothing else that calls itself one", () => {
+  assert.deepEqual(parseServerMessage('{"type":"mic","on":false,"reason":"asked"}'), {
+    type: "mic",
+    on: false,
+    reason: "asked",
+  });
+  assert.equal(parseServerMessage('{"type":"mic","on":false,"reason":"because"}'), null);
+  assert.equal(parseServerMessage('{"type":"mic","on":"no","reason":"asked"}'), null);
+});

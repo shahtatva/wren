@@ -66,6 +66,16 @@ export class Vad {
     this.speakingBoost = speakingBoost;
   }
 
+  /** Start detecting afresh, as when hearing comes back after a mute or a pause: voice counted before it
+   * can't fire an onset now. What it learned about the room's talkers stays, as the server's does. */
+  reset(): void {
+    this.floor = null;
+    this.recent = [];
+    this.quietSince = null;
+    this.armed = true;
+    this.onsetAt = null;
+  }
+
   /** `roomFrame`: the owner is normally quiet now (Wren is speaking, or about to), so learn the room from it. */
   push(rms: number, nowMs: number, wrenSpeaking: boolean, frameMs = 20, roomFrame = wrenSpeaking): "onset" | null {
     if (this.floor === null) this.floor = Math.min(Math.max(rms, 1e-5), FLOOR_CAP);

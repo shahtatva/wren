@@ -545,3 +545,47 @@ test("text over the cap never leaves the page", async () => {
   assert.deepEqual(events.filter((event) => event.type === "notice").at(-1), { type: "notice", text: NOTICES.tooLong });
   assert.equal(events.filter((event) => event.type === "unsent").length, 1);
 });
+
+test("the server's mute turns the mic off, and the page says so", async () => {
+  const { socket, mic, events, hear } = await startedClient();
+  const enabled: boolean[] = [];
+  mic.setEnabled = (on: boolean) => enabled.push(on);
+  socket.receive({ type: "mic", on: false, reason: "asked" });
+  assert.deepEqual(enabled, [false]);
+  assert.deepEqual(events.at(-1), { type: "mic", on: false, reason: "asked" });
+  const before = socket.sent.length;
+  hear(0.3);
+  assert.equal(socket.sent.length, before, "no more audio goes up");
+  assert.ok(!socket.messages().some((m) => m.type === "mic"), "the server already knows");
+});
+
+test("a muted voice message shows no notice", async () => {
+  const { socket, events } = await startedClient();
+  const seen = events.length;
+  socket.receive({ type: "voice", available: false, reason: "muted" });
+  const after = events.slice(seen);
+  assert.deepEqual(after.filter((event) => event.type === "hearing"), [{ type: "hearing", available: false }]);
+  assert.ok(!after.some((event) => event.type === "notice"), "the status line already says Muted");
+});
+
+test("unmuting starts the voice detector fresh", async () => {
+  let clock = 0;
+  swap(performance, "now", () => clock);
+  const { client, socket, player, hear } = await startedClient();
+  const say = (rms: number, frames: number) => {
+    for (let i = 0; i < frames; i++) {
+      clock += 20;
+      hear(rms);
+    }
+  };
+  socket.receive({ type: "user_turn", turn: 2, text: "Go on" });
+  player.emit({ type: "segment-start", turn: 2, seg: 0 });
+  say(0.001, 150); // Wren talks in a quiet room
+  say(0.3, 9); // the owner starts, one frame short of pausing Wren, and taps Mute
+  client.setMic(false);
+  client.setMic(true);
+  say(0.3, 1); // one frame after the tap: not 200 ms of voice
+  await settle();
+  assert.ok(!player.calls.includes("pause"), "a stale count can't pause Wren");
+  assert.equal((client as unknown as { vad: { onsetAt: number | null } }).vad.onsetAt, null);
+});

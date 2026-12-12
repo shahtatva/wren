@@ -133,3 +133,18 @@ test("short overlaps don't teach it your voice", () => {
   }
   assert.equal(onsets.length, 4, "every cut-in still counts");
 });
+
+test("reset() starts the detector fresh, as a new one would", () => {
+  const used = new Vad();
+  feed(used, Array(9).fill(0.3)); // 180 ms of voice: one frame short of an onset
+  used.reset();
+  const fresh = new Vad();
+  const levels = [0.001, 0.001, ...Array(12).fill(0.3)];
+  assert.deepEqual(feed(used, levels, false, 1000), feed(fresh, levels, false, 1000));
+  assert.equal(used.onsetAt, fresh.onsetAt);
+  const fired = new Vad();
+  feed(fired, Array(12).fill(0.3));
+  assert.notEqual(fired.onsetAt, null);
+  fired.reset();
+  assert.equal(fired.onsetAt, null);
+});

@@ -47,6 +47,7 @@ export type ClientEvent =
   | { type: "cut"; epoch: number; turn: number }
   | { type: "metrics"; epoch: number; metrics: TurnMetrics }
   | { type: "notice"; text: string | null }
+  | { type: "mic"; on: boolean; reason: "asked" } // the server muted at the owner's spoken or typed request
   | { type: "refused"; code: RefusalCode } // show sign-in or the age step
   | { type: "unsent"; text: string } // typed text that never reached Wren (too long): the page gives it back
   | { type: "ended" }; // this client is done: the next tap or message needs a new one
@@ -195,6 +196,7 @@ export class VoiceClient {
   setMic(on: boolean): void {
     this.micOn = on;
     this.mic?.setEnabled(on);
+    if (on) this.vad.reset(); // voice from before the mute can't count toward an onset now
     this.send({ type: "mic", on });
   }
 
@@ -366,7 +368,15 @@ export class VoiceClient {
       case "voice":
         this.serverHears = m.available;
         this.updateHearing();
-        this.notice(m.available ? null : m.reason === "idle" ? NOTICES.idle : NOTICES.deaf);
+        if (m.available) this.vad.reset();
+        // Muted: the status line already says so, and nothing went wrong.
+        if (m.reason !== "muted") this.notice(m.available ? null : m.reason === "idle" ? NOTICES.idle : NOTICES.deaf);
+        break;
+      case "mic":
+        // The owner asked Wren to stop listening: the mic goes off exactly as a tap would turn it off.
+        this.micOn = m.on;
+        this.mic?.setEnabled(m.on);
+        this.emit({ type: "mic", on: m.on, reason: m.reason });
         break;
       case "metrics":
         this.emit({ type: "metrics", epoch, metrics: m });
