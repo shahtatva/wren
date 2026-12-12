@@ -1,0 +1,59 @@
+# Nightly memory compaction. Design: docs/superpowers/specs/2026-12-12-compaction-design.md.
+#
+# It runs voice/app/tools/compact.py, the same code E4 measures. A scheduled run is a dry run until the repo variable
+# COMPACTION_APPLY is 1. A manual run (Actions > Nightly memory compaction > Run workflow) applies only when its
+# "apply" box is ticked. Secrets: DATABASE_URL (the Supabase session pooler string, which these IPv4 runners can
+# reach) and GEMINI_API_KEY. The optional variable GEMINI_COMPACT_MODEL picks another Gemini model.
+#
+# This repo is public, so these logs are too. The tool prints counts only: never memory text, user ids or error
+# messages. Never pass it the flag that shows memory text. GitHub turns off scheduled workflows after 60 days with
+# no commits to the repo.
+
+name: Nightly memory compaction
+
+on:
+  schedule:
+    - cron: "17 8 * * *" # 2:17 am Chicago in winter (CST), 3:17 am in summer
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Write the changes (otherwise a dry run)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compaction
+  cancel-in-progress: false
+
+jobs:
+  compact:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: voice/requirements.txt
+      - name: Install
+        run: pip install -r voice/requirements.txt
+      - name: Compact
+        working-directory: voice
+        env:
+          APPLY: ${{ (github.event_name == 'workflow_dispatch' && inputs.apply) || (github.event_name == 'schedule' && vars.COMPACTION_APPLY == '1') }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_COMPACT_MODEL: ${{ vars.GEMINI_COMPACT_MODEL }}
+          # Keep these equal to voice/.env.example (tests/test_workflow.py checks).
+          GEMINI_FLASH_MODEL: gemini-3.8-flash
+          GEMINI_EMBED_MODEL: gemini-embedding-2
+        run: |
+          if [ "$APPLY" = "true" ]; then
+            python -m app.tools.compact --apply
+          else
+            python -m app.tools.compact
+          fi
