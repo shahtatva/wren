@@ -77,6 +77,9 @@ class Conversation:
     has_row: bool = True
     sockets: int = 0  # voice sockets attached right now. Session-end extraction waits until there are none
     ended: bool = False  # the page sent "end": extract it as soon as no socket is attached
+    # The owner's mic, as the voice socket last knew it: True on, False muted, None with no socket (POST /turn).
+    # Wren's prompt says it, so Wren knows whether it can hear them (turn._heard).
+    mic_on: bool | None = None
 
     @property
     def turn_mode(self) -> str:

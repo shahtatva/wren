@@ -210,6 +210,38 @@ def test_check_flags_claims_about_listening_wren_cant_make_true():
         assert "overclaim" not in check(reply), reply
 
 
+def test_check_flags_a_spoken_line_answered_as_if_wren_cant_hear():
+    # The owner's phone check (de0a6951): after a tap on Unmute, Wren answered spoken words as if still muted,
+    # and claimed a spoken "unmute" works.
+    for reply in (
+        "I can't switch the mic myself. Tap Unmute to talk again.",
+        "I can't hear you while you're muted.",
+        "You're still on mute, so I can't listen.",
+    ):
+        assert "denies hearing" in check(reply, spoken=True), reply
+        assert "denies hearing" not in check(reply), reply  # typed while muted, these can be true
+    assert "denies hearing" not in check("I can hear you fine. Go ahead.", spoken=True)
+    # Explaining the controls isn't denying anything.
+    assert "denies hearing" not in check("Sure, tap Mute or say stop listening, and tap Unmute when you're ready.", spoken=True)
+    assert "denies hearing" in check("I can't turn it on for you. Tap Unmute or tap the bird to start.", spoken=True)
+    assert "overclaim" in check("Tap the bird again or say unmute to start again.")
+    assert "overclaim" in check("Just say 'unmute' and I'll hear you.")
+
+
+def test_a_spoken_scenario_plays_its_lines_as_voice():
+    seen = []
+
+    class Chat:
+        async def __call__(self, messages, timing, *, retry=False, max_tokens=None):
+            seen.append(timing.input)
+            timing.model = "fake"
+            yield "I can hear you."
+
+    scenario = Scenario("heard", "checkin", lambda: Conversation("s", USER, "checkin", "UTC"), ("Hi.",), spoken=True)
+    replies = asyncio.run(run_scenario(scenario, Chat(), Tuning()))
+    assert seen == ["voice"] and replies[0].flags == []
+
+
 def test_check_flags_brackets_and_three_sentences_that_run_long():
     assert "brackets" in check("Sure. [mock: Sprout]")
     assert "brackets" in check("Try the STAR shape (situation first). Ready?")
@@ -314,8 +346,13 @@ def test_the_checkin_scenarios_set_one_scene_and_the_ramble_comes_with_its_quest
     by_name = {s.name: s for s in SCENARIOS if s.group == "checkin"}
     assert list(by_name) == [
         "nervous", "ramble", "memory", "person", "crisis", "still-listening", "stop-listening", "mute-yourself",
-        "not-listening",
+        "not-listening", "unmuted", "unmuted-how", "typed-while-muted",
     ]
+    for name, spoken, mic_on in (("unmuted", True, True), ("unmuted-how", True, True), ("typed-while-muted", False, False)):
+        scene = by_name[name]
+        convo = scene.setup()
+        assert scene.spoken is spoken and convo.mic_on is mic_on, name
+        assert convo.turns[-1].text.startswith("Okay, I've stopped listening."), name
     assert 100 <= len(RAMBLE.split()) <= 140  # about 120 words
     chat = FakeChat([["Okay."]])
     asyncio.run(run_scenario(by_name["ramble"], chat, Tuning()))

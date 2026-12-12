@@ -53,7 +53,7 @@ from app.conversation import Conversation, reply_runs
 from app.memory.live import NoMemory, adopt, save_turns
 from app.mock import Mock, step_out_reason
 from app.runtime import Runtime
-from app.turn import Spoken, run_turn
+from app.turn import MUTED_LINE, Spoken, run_turn
 from app.voice import clock
 from app.voice.bargein import is_echo, is_interruption, real_words
 from app.voice.controls import wants_mute
@@ -81,8 +81,6 @@ PREFIX_RESUME_S = 1.5
 # they're dropped, unless one is a crisis, which must still reach Wren.
 MUTE_CLOSE_S = 1.5
 REPLY_FAILED = "I lost my train of thought. Could you say that again?"
-# What Wren says when the owner asks it to stop listening, in a mock too: a control breaks role (wren-voice).
-MUTED_LINE = "Okay, I've stopped listening. Tap Unmute to talk again, or type to me."
 SESSION_OVER = "That's our time for this session. Start a new one whenever you're ready."
 # A typed message over the cap. The page keeps what was typed (web/lib/voice/client.ts NOTICES.tooLong says the same).
 TOO_LONG = f"That's more than I can take in one message. Trim it to {USER_TEXT_MAX:,} characters and send it again."
@@ -161,6 +159,18 @@ class Reply:
 
 
 class VoiceSession:
+    @property
+    def mic_on(self) -> bool:
+        return self._mic_on
+
+    @mic_on.setter
+    def mic_on(self, on: bool) -> None:
+        """Whether the owner's mic is on. The conversation keeps it too, so Wren's prompt can say whether it hears
+        them: after a mute and a tap on Unmute it once went on as if still muted (phone check, 2026-12-12)."""
+        self._mic_on = on
+        if getattr(self, "convo", None) is not None:
+            self.convo.mic_on = on
+
     def __init__(self, ws: WebSocket, runtime: Runtime, user_id: UUID, hello: Hello):
         self.ws, self.rt, self.user_id, self.hello = ws, runtime, user_id, hello
         tuning = runtime.tuning
@@ -174,7 +184,7 @@ class VoiceSession:
         self.state = "listening"
         self.reply: Reply | None = None
         self.stt: Stt | None = None
-        self.mic_on = True
+        self._mic_on = True
         self._turn = 0
         self._prefix = ""  # a committed turn whose reply was cancelled because the user kept talking
         self._prefix_speech_end: float | None = None
@@ -263,6 +273,7 @@ class VoiceSession:
             )
             self.rt.registry.put(self.convo)
         self.convo.sockets += 1  # session-end extraction waits for every socket to let go
+        self.convo.mic_on = self.mic_on  # a new socket starts listening
         self.convo.ended = False
         self._attached = True
         self.room = self.convo.room  # a reconnect mustn't forget what the room sounds like
@@ -320,6 +331,8 @@ class VoiceSession:
         if self._attached:
             self._attached = False
             self.convo.detach()
+            if self.convo.sockets <= 0:
+                self.convo.mic_on = None  # no socket: nobody can be heard, and nobody muted anything
             if self.rt.extraction is not None:
                 self.rt.extraction.wake()
 

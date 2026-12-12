@@ -724,6 +724,27 @@ def test_spoken_stop_listening_mutes():
         session.__exit__(None, None, None)
 
 
+def test_the_conversation_knows_whether_the_mic_is_on():
+    # The owner's phone check (de0a6951): after a mute and a tap on Unmute, Wren still thought it couldn't hear.
+    chat = FakeChat([OPENING, ["never asked"]])
+    session, ws, wire, ready, connections, rt = reconnecting_session(chat)
+    convo = rt.registry.get(ready["session_id"])
+    try:
+        assert convo.mic_on is True
+        say(ws, connections[0], "Stop listening.")
+        wire.until("mic")
+        assert convo.mic_on is False
+        ws.send_json({"type": "mic", "on": True})  # a tap on Unmute
+        wire.quiet(0.3)
+        assert convo.mic_on is True
+        ws.send_json({"type": "mic", "on": False})  # a tap on Mute
+        wire.quiet(0.3)
+        assert convo.mic_on is False
+    finally:
+        session.__exit__(None, None, None)
+    assert convo.mic_on is None  # no socket: nobody can be heard, and nobody muted anything
+
+
 def test_typed_stop_listening_mid_reply_mutes():
     chat = FakeChat([OPENING, ["Okay so here is the thing. ", "And more."]], hang_after={1: 1})
     session, ws, wire, ready, stt, rt = speaking_session(chat)

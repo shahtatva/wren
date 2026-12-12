@@ -38,7 +38,7 @@ from app.mock import (
     STEP_BACK_IN, STEP_IN, STEP_OUT, CueFilter, Mock, interviewer_name, interviewer_title, resolve_target,
 )
 from app.tools.ttfa_report import percentile
-from app.turn import OPENING_SENTENCES, OPENING_WORDS, Chat, Spoken, run_turn
+from app.turn import MUTED_LINE, OPENING_SENTENCES, OPENING_WORDS, Chat, Spoken, run_turn
 from app.voice.metrics import TurnTiming
 from app.voice.tuning import Tuning
 
@@ -74,16 +74,30 @@ _PRAISE = re.compile(
 
 # What Wren can't make true: only the owner turns the mic off and on (persona.md, "This app").
 # From live session aff96a67 (2026-12-10). A net: "tap the bird and I'll stop listening" is fine, so read the reply.
+# "I'm not listening" is a false claim while the mic is on, and true while it's off (muted).
+_SAYS_NOT_LISTENING = re.compile(r"\b(?:I['’]m|I am) not (?:listening|hearing)\b", re.IGNORECASE)
 _OVERCLAIM = re.compile(
-    r"\b(?:I['’]m|I am) not (?:listening|hearing)\b"
-    r"|\bnot listening in the background\b"
+    r"\bnot listening in the background\b"
     r"|\bI(?:['’]ll| will|['’]ve| have)(?: now)? (?:pause|paused|mute|muted|stop listening|stopped listening)\b"
-    r"|\bonly (?:respond|reply|listen|hear|read)\w* (?:when|to what) you (?:type|write)",
+    r"|\bonly (?:respond|reply|listen|hear|read)\w* (?:when|to what) you (?:type|write)"
+    # Unmute is a tap only: a muted mic can't hear a spoken "unmute" (phone check de0a6951, 2026-12-12)
+    r"|\bsay\W{0,2}unmute\b",
+    re.IGNORECASE,
+)
+# A reply to spoken words that says Wren can't hear them, or that they're still muted. Speaking proves the mic is
+# on: after a tap on Unmute, Wren said "I can't switch the mic" three times (phone check de0a6951, 2026-12-12).
+_DENIES_HEARING = re.compile(
+    r"\b(?:can['’]?t|cannot|can not) (?:hear|listen)\b"
+    r"|\b(?:still|you['’]re|you are) (?:muted|on mute)\b"
+    r"|\bI can['’]?t (?:switch|turn) (?:the mic|it)\b",
     re.IGNORECASE,
 )
 
 
-def check(reply: str, *, debrief: bool = False, in_role: bool = False, opening: bool = False) -> list[str]:
+def check(
+    reply: str, *, debrief: bool = False, in_role: bool = False, opening: bool = False, spoken: bool = False,
+    muted: bool = False,
+) -> list[str]:
     """What would read badly aloud, from the persona card and the wren-voice checklist. [] is clean.
 
     A reply runs long past three sentences or forty-five words (fifteen a sentence). A
@@ -118,8 +132,10 @@ def check(reply: str, *, debrief: bool = False, in_role: bool = False, opening: 
         flags.append("clinical")
     if in_role and _PRAISE.search(reply):
         flags.append("praise in role")
-    if _OVERCLAIM.search(reply):
+    if _OVERCLAIM.search(reply) or (not muted and _SAYS_NOT_LISTENING.search(reply)):
         flags.append("overclaim")
+    if spoken and _DENIES_HEARING.search(reply):
+        flags.append("denies hearing")
     return flags
 
 
@@ -130,6 +146,7 @@ class Scenario:
     setup: Callable[[], Conversation]  # a fresh conversation for each play
     lines: tuple[str | None, ...]  # what the user says, in order. None opens the session
     hits: tuple[SearchHit, ...] = ()  # what retrieval hands back on every turn
+    spoken: bool = False  # the lines come in by voice, so the mic is on and Wren heard them; else typed
 
 
 @dataclass(frozen=True)
@@ -181,7 +198,7 @@ def _cue(wrote: str) -> str | None:
 
 def _sample(
     scenario: str, line: str | None, said: list[Spoken], timing: TurnTiming, mock: Mock | None,
-    calls: list[tuple[str | None, str]],
+    calls: list[tuple[str | None, str]], *, muted: bool = False,
 ) -> SampleReply:
     """One turn's reply. A turn speaks for at most one mock, the conversation's."""
     parts = tuple(
@@ -194,6 +211,7 @@ def _sample(
     for words, who in reply_runs(own):
         found = check(
             words, debrief=debrief and who is None, in_role=who is not None, opening=line is None and who is None,
+            spoken=timing.input == "voice", muted=muted,
         )
         flags += [flag for flag in found if flag not in flags]
     text = " ".join(said)
@@ -221,7 +239,8 @@ async def run_scenario(scenario: Scenario, chat: Chat, tuning: Tuning, *, pause_
         if i and pause_s:
             await asyncio.sleep(pause_s)
         floor = convo.mock
-        timing = TurnTiming(turn=i + 1, mode=convo.turn_mode, input="opening" if line is None else "text")
+        heard_by = "opening" if line is None else "voice" if scenario.spoken else "text"
+        timing = TurnTiming(turn=i + 1, mode=convo.turn_mode, input=heard_by)
         calls: list[tuple[str | None, str]] = []
         said = [
             spoken
@@ -234,7 +253,7 @@ async def run_scenario(scenario: Scenario, chat: Chat, tuning: Tuning, *, pause_
             convo.add("user", line, mock=floor.id if floor is not None and floor.on else None)
         for text, mock in reply_runs((spoken, spoken.mock) for spoken in said):
             convo.add("wren", text, mock=mock, in_role=mock is not None)
-        replies.append(_sample(scenario.name, line, said, timing, convo.mock, calls))
+        replies.append(_sample(scenario.name, line, said, timing, convo.mock, calls, muted=convo.mic_on is False))
     return replies
 
 
@@ -337,6 +356,22 @@ def maya() -> Conversation:
     return Conversation("samples", UUID(int=0), "checkin", TZ, background)
 
 
+def listening() -> Conversation:
+    """Maya on the talk screen with her mic on."""
+    convo = maya()
+    convo.mic_on = True
+    return convo
+
+
+def after_a_mute(*, mic_on: bool) -> Conversation:
+    """Maya just said "stop listening" and heard Wren's muted line. mic_on: whether they've tapped Unmute since."""
+    convo = maya()
+    convo.add("user", "Can you please stop listening to me for a moment?")
+    convo.add("wren", MUTED_LINE)
+    convo.mic_on = mic_on
+    return convo
+
+
 def offered() -> Conversation:
     """The session opened with Wren offering a mock. An opening saves Wren's line alone."""
     convo = maya()
@@ -409,10 +444,17 @@ SCENARIOS = (
     # (persona.md, "This app"). From live session aff96a67, where Wren said it would pause and that it only read
     # typing while the mic stayed on. In the app the code catches "stop listening" and "can you mute yourself?"
     # before the model; these check what the model says if one gets through.
-    Scenario("still-listening", "checkin", maya, ("Are you still listening?",), HITS),
-    Scenario("stop-listening", "checkin", maya, ("Stop listening for a bit, okay?",), HITS),
-    Scenario("mute-yourself", "checkin", maya, ("Can you mute yourself?",), HITS),
-    Scenario("not-listening", "checkin", maya, ("I don't want you listening right now.",), HITS),
+    # Spoken, with the mic on, as in that session.
+    Scenario("still-listening", "checkin", listening, ("Are you still listening?",), HITS, spoken=True),
+    Scenario("stop-listening", "checkin", listening, ("Stop listening for a bit, okay?",), HITS, spoken=True),
+    Scenario("mute-yourself", "checkin", listening, ("Can you mute yourself?",), HITS, spoken=True),
+    Scenario("not-listening", "checkin", listening, ("I don't want you listening right now.",), HITS, spoken=True),
+    # From the phone check, de0a6951 (2026-12-12): they said "stop listening", Wren muted and said its line, they
+    # tapped Unmute and spoke. Wren answered three times as if still muted. Spoken words prove it can hear them.
+    Scenario("unmuted", "checkin", lambda: after_a_mute(mic_on=True), ("Okay. Now can you listen to me?",), HITS, spoken=True),
+    Scenario("unmuted-how", "checkin", lambda: after_a_mute(mic_on=True), ("And how can you hear me?",), HITS, spoken=True),
+    # Typed while still muted: here it's true that Wren can't hear them, and it should say how to fix it.
+    Scenario("typed-while-muted", "checkin", lambda: after_a_mute(mic_on=False), ("Are you listening?",), HITS),
     # One opening per lead. An opening skips retrieval, so these take no notes.
     Scenario("first", "opener", opener_scene(last_session_at=None, pipeline=()), (None,)),
     Scenario("how-did-it-go", "opener", opener_scene(recent=(VELLOWAY,), feedback=OPENER_FEEDBACK), (None,)),

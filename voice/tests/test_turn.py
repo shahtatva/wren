@@ -69,6 +69,76 @@ def test_messages_hold_persona_signals_memories_and_last_six_turns():
     assert messages[-1] == {"role": "user", "content": "Sprout moved my screen"}
 
 
+# The owner's phone check, session de0a6951 (2026-12-12): after "Okay, I've stopped listening" and a tap on
+# Unmute, Wren answered a spoken "Okay. Now can you listen to me?" as if the mic were still off.
+def test_a_spoken_message_tells_wren_it_heard_them():
+    content = build_messages(conversation(), "Okay. Now can you listen to me?", [], NOW, Tuning(), heard_by="voice")[0]["content"]
+    assert "They said this out loud, so their mic is on and you heard them." in content
+
+
+def test_a_typed_message_says_whether_the_mic_is_on():
+    convo = conversation()
+    convo.mic_on = False
+    off = build_messages(convo, "Are you listening?", [], NOW, Tuning(), heard_by="text")[0]["content"]
+    assert "They typed this. Their mic is off, so you can't hear them until they tap Unmute." in off
+    convo.mic_on = True
+    on = build_messages(convo, "Are you listening?", [], NOW, Tuning(), heard_by="text")[0]["content"]
+    assert "They typed this. Their mic is on, so you'll hear them if they talk." in on
+    convo.mic_on = None  # no voice connection, as on POST /turn: nothing to say about the mic
+    unknown = build_messages(convo, "Are you listening?", [], NOW, Tuning(), heard_by="text")[0]["content"]
+    assert "- They typed this.\n" in unknown and "Their mic is" not in unknown
+
+
+def _muted_then(convo: Conversation, *more: tuple[str, str]) -> Conversation:
+    from app.turn import MUTED_LINE
+
+    convo.add("user", "Can you please stop listening to me for a moment?")
+    convo.add("wren", MUTED_LINE)
+    for speaker, text in more:
+        convo.add(speaker, text)
+    return convo
+
+
+def test_a_mute_line_shows_it_was_undone_once_the_mic_is_back_on():
+    # With "Right now" alone, the real model still answered "Tap Unmute" to spoken words: its own last line won.
+    from app.turn import MUTED_LINE, UNMUTED_MARK
+
+    convo = _muted_then(conversation(turns=0))
+    convo.mic_on = True
+    messages = build_messages(convo, "Okay. Now can you listen to me?", [], NOW, Tuning(), heard_by="voice")
+    assert messages[-2] == {"role": "assistant", "content": MUTED_LINE + UNMUTED_MARK}
+
+
+def test_the_mute_line_still_in_force_stays_as_it_was():
+    from app.turn import MUTED_LINE, UNMUTED_MARK
+
+    convo = _muted_then(conversation(turns=0), ("user", "Sure."), ("wren", "Okay."))
+    convo.add("user", "Stop listening again.")
+    convo.add("wren", MUTED_LINE)
+    convo.mic_on = False
+    messages = build_messages(convo, "Are you there?", [], NOW, Tuning(), heard_by="text")
+    wren = [m["content"] for m in messages if m["role"] == "assistant"]
+    assert wren == [MUTED_LINE + UNMUTED_MARK, "Okay.", MUTED_LINE]  # only the first mute was undone
+
+
+def test_the_opening_and_untagged_calls_say_nothing_about_how_a_message_came():
+    for content in (
+        build_messages(conversation(), None, [], NOW, Tuning(), heard_by="opening")[0]["content"],
+        build_messages(conversation(), "hi", [], NOW, Tuning())[0]["content"],
+    ):
+        assert "out loud, so" not in content and "They typed this" not in content
+
+
+def test_run_turn_tells_wren_how_the_message_came():
+    async def retrieve(text):
+        return Retrieved([], 0.0)
+
+    chat = FakeChat(["I can hear you. ", "Go ahead."])
+    timing = TurnTiming(turn=3, mode="checkin", input="voice")
+    asyncio.run(_collect(run_turn(conversation(), "Can you hear me?", retrieve=retrieve, chat=chat, timing=timing)))
+    assert "They said this out loud" in chat.messages[0]["content"]
+
+
 def test_empty_background_says_so():
     convo = Conversation(session_id="s1", user_id=USER, mode="mock", tz="UTC")
     content = build_messages(convo, "hi", [], NOW, Tuning())[0]["content"]
@@ -268,14 +338,16 @@ def test_the_persona_card_tells_the_truth_about_the_app():
     # Live session aff96a67 (2026-12-10): with nothing about the app in the card, Wren said "I'm not
     # listening unless you type" and "I'll pause now" while the mic stayed on.
     # The listening controls (2026-12-10 design, section 10): a Mute button, "stop listening", and Unmute by tap.
+    # Phone check de0a6951 (2026-12-12): after a tap on Unmute, Wren told someone who had just spoken to tap Unmute.
     content = build_messages(conversation(), "hi", [], NOW, Tuning())[0]["content"]
     assert "talk out loud or type" in content
-    assert "only while their mic is on" in content
-    assert "tapping Mute" in content and 'saying "stop listening"' in content and "tapping Unmute" in content
+    assert "You hear them while their mic is on" in content
+    assert "tapping Mute" in content and 'saying "stop listening"' in content and "Only a tap on" in content
     assert "after two quiet minutes" in content and Tuning().idle_s == 120  # the session's idle pause
-    assert "can't turn the mic on or off yourself" in content
-    assert "While the mic is on, you're listening" in content
-    assert "they can still type to you" in content
+    assert "can't mute or unmute them yourself" in content
+    assert "If they said it out loud, you heard" in content and "Never tell someone" in content
+    assert "Otherwise you're listening" in content
+    assert "They can still type" in content
 
 
 async def _no_memories(text):

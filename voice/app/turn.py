@@ -77,6 +77,12 @@ OPENING = "[The session just started.]"
 INTERVIEW_START = "[The interview starts now.]"
 INTERVIEW_RESUME = "[The interview picks back up after a break.]"
 ROLE_MARK = "[As the interviewer] "  # starts a line Wren spoke in role, in Wren's own history
+# What Wren says when the owner asks it to stop listening, in a mock too: a control breaks role (wren-voice).
+MUTED_LINE = "Okay, I've stopped listening. Tap Unmute to talk again, or type to me."
+# Ends a muted line in Wren's history once a tap on Unmute undid it. A tap leaves no line of its own, and with only
+# the live signals, the model still answered spoken words with "Tap Unmute" (phone check de0a6951, 2026-12-12).
+UNMUTED_MARK = " [then they tapped Unmute. Their mic came back on, and you can hear them]"
+_MUTED_START = MUTED_LINE.split(".")[0]  # a muted line cut off by the Unmute tap still starts with this
 MODES = {"checkin": "a check-in", "mock": "mock interview practice"}
 RETRY_LINE = "I lost my train of thought. Could you say that again?"
 # When Wren's reply after stepping out for a crisis fails twice, asking them to repeat it won't do: real help comes first.
@@ -277,11 +283,27 @@ def _opening_lines(lead: Lead, today: date) -> list[str]:
     return ["- The session is just starting, and you speak first.", line, OPENING_SHAPE, NO_TIME_AWAY]
 
 
-def _signals(convo: Conversation, now_local: datetime, lead: Lead | None) -> str:
+def _heard(convo: Conversation, heard_by: str | None) -> list[str]:
+    """How their message reached Wren, and whether Wren can hear them. The history can't say: a tap on Unmute
+    leaves no line in it, so after "I've stopped listening" Wren once answered spoken words as if still muted
+    (phone check, 2026-12-12). The opening, and callers that don't say, get nothing."""
+    if heard_by == "voice":
+        return ["- They said this out loud, so their mic is on and you heard them."]
+    if heard_by != "text":
+        return []
+    if convo.mic_on is True:
+        return ["- They typed this. Their mic is on, so you'll hear them if they talk."]
+    if convo.mic_on is False:
+        return ["- They typed this. Their mic is off, so you can't hear them until they tap Unmute."]
+    return ["- They typed this."]
+
+
+def _signals(convo: Conversation, now_local: datetime, lead: Lead | None, heard_by: str | None = None) -> str:
     """The live signals. At the opening, lead is what it leads with, and its instructions follow."""
     lines = [
         f"- Mode: {MODES.get(convo.mode, convo.mode)}.",
         f"- Their local time: {now_local:%A} {_part_of_day(now_local.hour)}, {_clock_time(now_local)}.",
+        *_heard(convo, heard_by),
     ]
     last = convo.background.last_session_at
     if last is None:
@@ -345,12 +367,21 @@ def _opening_lead(convo: Conversation, now_utc: datetime, tuning: Tuning) -> Lea
     return choose_lead(convo.background, now_utc.astimezone(ZoneInfo(convo.tz)), tuning.pipeline_days)
 
 
-def _message(turn: HistoryTurn, *, mark_role: bool) -> dict:
-    """A saved turn as a chat message. In Wren's own history, the lines it spoke in role are marked."""
+def _message(turn: HistoryTurn, *, mark_role: bool, unmuted: bool = False) -> dict:
+    """A saved turn as a chat message. In Wren's own history, the lines it spoke in role are marked, and so is a
+    muted line that a tap on Unmute undid."""
     if turn.speaker == "user":
         return {"role": "user", "content": turn.text}
     mark = ROLE_MARK if mark_role and turn.in_role else ""
-    return {"role": "assistant", "content": mark + turn.text + (CUT_OFF if turn.interrupted else "")}
+    tail = (CUT_OFF if turn.interrupted else "") + (UNMUTED_MARK if unmuted else "")
+    return {"role": "assistant", "content": mark + turn.text + tail}
+
+
+def _undone_mutes(convo: Conversation, heard_by: str | None) -> set[str]:
+    """The ids of Wren's muted lines that a tap on Unmute has undone: all of them while the mic is on (spoken words
+    prove it), else all but the latest, which may still hold."""
+    ids = [turn.id for turn in convo.turns if turn.speaker == "wren" and turn.text.startswith(_MUTED_START)]
+    return set(ids) if heard_by == "voice" or convo.mic_on is True else set(ids[:-1])
 
 
 def _alternating(messages: list[dict]) -> list[dict]:
@@ -409,10 +440,11 @@ def _recent(convo: Conversation, tuning: Tuning) -> list[HistoryTurn]:
 
 def build_messages(
     convo: Conversation, user_text: str | None, hits: list[SearchHit], now_utc: datetime, tuning: Tuning, *,
-    step_out: str | None = None, unsaved: Sequence[HistoryTurn] = (),
+    step_out: str | None = None, unsaved: Sequence[HistoryTurn] = (), heard_by: str | None = None,
 ) -> list[dict]:
-    """Wren's context. step_out is why Wren took the floor back from the interviewer this turn, and unsaved
-    holds this turn's mock lines, which aren't in convo yet. The mock Wren just stepped out of, or the last
+    """Wren's context. heard_by is how the message came ("voice", "text" or "opening": TurnTiming.input), which
+    the signals turn into whether Wren can hear them. step_out is why Wren took the floor back from the
+    interviewer this turn, and unsaved holds this turn's mock lines, which aren't in convo yet. The mock Wren just stepped out of, or the last
     one while any of its lines are among the recent turns, is shown word for word in its own block, and its
     lines leave the history, so they appear once. With no user_text it's the opening: its lead (opener.py)
     sets what the signals ask for, and when it's coming_up, the memories block holds the latest feedback."""
@@ -428,7 +460,7 @@ def build_messages(
         memories = _memories(hits)
     system = _prompt("conversation.md").format(
         persona=_prompt("persona.md"),
-        signals=_signals(convo, now_local, lead),
+        signals=_signals(convo, now_local, lead, heard_by),
         profile=_profile(convo.background.profile),
         pipeline_days=tuning.pipeline_days,
         pipeline=_pipeline(convo.background.pipeline, now_local.date()),
@@ -436,7 +468,8 @@ def build_messages(
         mock="" if shown is None else _mock_block(convo, shown, step_out, unsaved),
     )
     messages = [{"role": "system", "content": system}]
-    messages += [_message(turn, mark_role=True) for turn in history]
+    undone = _undone_mutes(convo, heard_by)
+    messages += [_message(turn, mark_role=True, unmuted=turn.id in undone) for turn in history]
     messages.append({"role": "user", "content": OPENING if user_text is None else user_text})
     return _alternating(messages)
 
@@ -612,7 +645,7 @@ async def _wren(
     the user's words starts a mock, or picks a paused one back up."""
     hits = [] if user_text is None else await _retrieve_memories(user_text, retrieve, timing, tuning)
     now = utcnow()
-    messages = build_messages(convo, user_text, hits, now, tuning, step_out=step_out, unsaved=unsaved)
+    messages = build_messages(convo, user_text, hits, now, tuning, step_out=step_out, unsaved=unsaved, heard_by=timing.input)
     fits = None
     if user_text is None:  # the opening acts on no cue, and is held until it's whole to check it
         lead, today = _opening_lead(convo, now, tuning), now.astimezone(ZoneInfo(convo.tz)).date()
