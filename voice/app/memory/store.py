@@ -574,6 +574,20 @@ def write_extraction(
     return True
 
 
+def resume_session(
+    conn: psycopg.Connection, session_id: UUID, *, schema: str = "public"
+) -> tuple[str, datetime, list[dict]] | None:
+    """Pick a session back up: clear its end and return its mode, start time and transcript, in one statement. None if
+    it isn't there (or isn't yours), or was extracted. A resume that lands while the extraction job's write holds the
+    row waits for that write, then sees the session extracted, so it can't carry on in an extracted session. Clearing
+    the end also moves the row's version, so a write read before the resume can't land (write_extraction)."""
+    query = sql.SQL(
+        "update {} set ended_at = null where id = %s and extracted_at is null returning mode, started_at, transcript"
+    ).format(sql.Identifier(schema, "sessions"))
+    row = conn.execute(query, (session_id,)).fetchone()
+    return (row[0], row[1], list(row[2])) if row else None
+
+
 def reopen_session(conn: psycopg.Connection, session_id: UUID, *, schema: str = "public") -> None:
     """A resumed session is live again, so the database never calls it finished. The write also changes the row's
     version, so an extraction that read the session before the resume can't land (write_extraction)."""

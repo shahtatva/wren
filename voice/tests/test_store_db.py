@@ -41,6 +41,7 @@ from app.memory.store import (
     previous_session,
     recent_feedback,
     reopen_session,
+    resume_session,
     save_session,
     schema_ready,
     start_session,
@@ -686,3 +687,15 @@ def test_a_write_that_fails_partway_leaves_nothing(db):
             write_extraction(conn, a, session_id, 2, ExtractionWrite([STORY], [vector(1)], [(broken, None)], "A summary."), NOW)
     assert _count(conn, "memories", a) == 0 and _count(conn, "pipeline", a) == 0
     assert _session_row(conn, session_id)[:2] == (None, None)
+
+
+def test_resume_session_reopens_only_an_unextracted_session(db):
+    # One statement: a resume that lands while the job's write holds the row waits for it, then sees it extracted.
+    conn, a, b = db
+    live, done = _talk(conn, a, ended=NOW), _talk(conn, a, ended=NOW, extracted=NOW)
+    with as_user(conn, a):
+        assert resume_session(conn, live) == ("checkin", NOW, TALK)
+        assert resume_session(conn, done) is None
+    with as_user(conn, b):
+        assert resume_session(conn, live) is None  # not b's
+    assert _session_row(conn, live)[2] is None and _session_row(conn, done)[2] == NOW

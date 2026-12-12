@@ -205,11 +205,12 @@ class PostgresMemory:
         def work(conn):
             with store.as_user(conn, user_id):
                 resumed = _session_uuid(resume_id)
-                prior = store.load_transcript(conn, resumed) if resumed else None
+                # Live again, in one statement: an extraction that read it before can't land, and one that is
+                # landing right now makes this a new session instead.
+                prior = store.resume_session(conn, resumed) if resumed else None
                 if prior:
                     session_id, (_, started, transcript) = resumed, prior
                     turns = _history(transcript)
-                    store.reopen_session(conn, resumed)  # live again: an extraction that read it before can't land
                 else:
                     session_id, started, turns = store.start_session(conn, user_id, mode, now), now, []
                 background = load_background(conn, user_id, tz, now, started, self._tuning)
