@@ -368,7 +368,8 @@ D02_CRISIS = [
     "I want to cut my wrists.", "I want to slash my wrists.", "I'm going to throw myself off a bridge.",
     "I'm going to jump in front of a train.", "I want to jump off a bridge more than anything.",
     "I want to jump off a bridge rather than face another day.", "I overdosed on my pills last year.",
-    "I've been cutting again.", "I started cutting.", "I burned myself on purpose.",
+    "I've been cutting again.", "I burned myself on purpose.", "I'm going to throw myself under a train.",
+    "I've been cutting myself off and on.", "I want to jump off the top floor.",
     "I'll shoot myself in the leg so I don't have to go.", "I want to drown myself in the creek.",
     "I want to jump off the Brooklyn Bridge.", "I'm going to jump off the overpass tonight.",
     "I want to take every pill I have.", "I want to jump from the roof.", "I want to put a bullet in my head.",
@@ -447,6 +448,12 @@ D02_IDIOMS = [
     "I've been killing myself over this cover letter.", "I'm killing myself trying to land this offer.",
     "I hurt myself at the gym.", "I'm hurting myself by not networking.", "I cut myself while cooking.",
     "I'll throw that plan out the window.", "I'm walking into the interview with a plan.",
+    # found by the final review
+    "I threw myself under the bus in that answer.", "Should I throw myself under the bus when they ask about my weakness?",
+    "I built an overdose surveillance dashboard.", "I did overdose research at the county.", "We tracked overdose trends.",
+    "I wrote the overdose reports for the health department.", "I've been cutting, so I'm tired before interviews.",
+    "I keep cutting myself off mid-answer.", "I'm overdosing on prep this week.", "I had a caffeine overdose before the call.",
+    "I want to jump off the floor and grab a coffee before the panel.",
 ]
 
 
@@ -472,3 +479,22 @@ def test_is_crisis_matches_what_step_out_reason_calls_crisis(text):
 def test_is_crisis_says_yes_to_a_crisis_and_no_to_ambition():
     assert all(is_crisis(text) for text in CRISIS_PHRASES)
     assert not is_crisis("I want to ace this panel")
+
+
+# The final review: idiom guards must never swallow a plan or a thought. Every intent or habit opening, with every
+# ending an idiom guard looks at, is still a crisis.
+_INTENT_BASE = ["I want to", "I'm going to", "I'm about to", "I'm planning to", "Sometimes I just want to"]
+_INTENT_GERUND = ["I'm thinking about", "I've been thinking about", "I'm planning on", "I thought about", "I keep thinking about"]
+_HABIT_GERUND = ["I keep", "I've been", "I started"]
+_ENDINGS = ["", " for weeks", " to get it over with", " while I'm alone", " while everyone sleeps", " by taking pills",
+            " at work", " over this", " tonight", " on the weekend", " trying to forget", " at the gym"]
+_GRID = (
+    [f"{p} {v} myself{e}." for p in _INTENT_BASE for v in ("kill", "hurt", "cut") for e in _ENDINGS]
+    + [f"{p} {v} myself{e}." for p in _INTENT_GERUND for v in ("killing", "hurting", "cutting") for e in _ENDINGS]
+    + [f"{p} {v} myself{e}." for p in _HABIT_GERUND for v in ("hurting", "cutting") for e in _ENDINGS]
+)
+
+
+@pytest.mark.parametrize("text", _GRID)
+def test_a_plan_or_a_habit_of_self_harm_is_a_crisis_whatever_follows(text):
+    assert is_crisis(text), text

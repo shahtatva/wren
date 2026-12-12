@@ -204,14 +204,22 @@ _DRUGS = (
     r"|paracetamol|ibuprofen|advil|aspirin|insulin|antidepressants|xanax|benzos|oxy\w*|prescriptions?|something|anything"
     r"|purpose|everything\s+in\s+(?:the|my)\s+(?:medicine\s+)?(?:cabinet|drawer))\b"
 )
-# Words that make what follows a plan or a thought: "want to", "going to", "thinking about".
-_PLAN = r"\b(?:want(?:ed)?\s+to|wanna|going\s+to|gonna|about\s+to|plan(?:ning)?\s+to|think(?:ing)?\s+(?:about|of))\s+(?:just\s+)?"
+# Words that make what follows a plan or a thought: "want to", "going to", "planning on", "thinking about".
+_PLAN = (
+    r"\b(?:want(?:ed)?\s+to|wanna|going\s+to|gonna|about\s+to|plan(?:ning)?\s+(?:to|on)|think(?:ing)?\s+(?:about|of)"
+    r"|thought\s+(?:about|of))\s+(?:just\s+)?"
+)
+# Words that make what follows a habit: "I keep hurting myself", "I've been cutting myself".
+_HABIT = r"\b(?:keep|kept|been|started|start)\s+"
+# What people get hurt doing: "hurt myself while running", "cut myself while cooking".
+_ACTIVITY = r"(?:playing|running|lifting|working\s+out|skiing|cooking|biking|hiking|shaving|chopping|training|moving|cleaning)"
 # Somewhere to jump from: "a bridge", "the Brooklyn Bridge", "my balcony", "the 10th floor". A place, so not "the bridge
 # call" or "the building's wifi". A cliff counts only where the clause ends: "jump off a cliff and start a company" is a
 # leap.
 _HEIGHT = (
     r"(?:(?:a|the|my)\s+(?:[a-z0-9]+\s+){0,2}?"
-    r"(?:bridge|building|roof|rooftop|balcony|ledge|overpass|tower|window|garage|floor)\b"
+    r"(?:bridge|building|roof|rooftop|balcony|ledge|overpass|tower|window|garage"
+    r"|(?<=top\s)floor|(?<=\dst\s)floor|(?<=\dnd\s)floor|(?<=\drd\s)floor|(?<=\dth\s)floor)\b"  # "the floor" is getting up
     r"(?=\s*(?:[.!?,;]|$)|\s+(?:tonight|today|now|right|and|or|but|after|when|if|so|because|in|on|at|near|by|again|more"
     r"|rather|than|downtown|soon|someday|sometimes)\b)"
     r"|(?<!like\sjumping\soff\s)(?<!like\sjump\soff\s)(?:a|the)\s+cliff\b"
@@ -226,12 +234,18 @@ _HEIGHT = (
 _CRISIS = re.compile(
     r"\bsuicid(?:e|al)|\bself[\s-]?harm"
     r"|\b(?:kill|harm|harming)\s+my\s?self\b"
+    # After a plan, a thought or a habit it's a crisis whatever follows: the idiom guards below never apply to "I've
+    # been thinking about killing myself for weeks" or "I'm going to cut myself while I'm alone".
+    r"|" + _PLAN + r"(?:kill|killing|hurt|hurting)\s+my\s?self\b|" + _HABIT + r"hurting\s+my\s?self\b"
+    r"|(?:" + _PLAN + r"|" + _HABIT + r")(?:cut|cutting)\s+my\s?self\b"
+    r"(?!\s+(?:(?:some\s+)?slack|(?:a\s+)?break|off(?!\s+and\s+on)|short)\b)"  # "off and on" is how often, not an idiom
+    # Otherwise, the job idioms: "killing myself over this cover letter", "hurt myself at the gym", "hurting myself by
+    # not networking", "cut myself while cooking".
     r"|\bkilling\s+my\s?self\b(?!\s+(?:over|for|trying|on\s+(?:this|that|the)|to\s+(?:get|finish|make|meet|hit|land|keep))\b)"
-    r"|(?<!be\s)(?<!only\s)\b(?:hurt|hurting)\s+my\s?self\b(?!\s+(?:at\s+(?:the\s+)?(?:gym|work)|while|playing|running"
-    r"|lifting|working\s+out|skiing|cooking|biking|hiking|by\s+(?:not|taking|staying|turning|saying|asking|applying"
-    r"|negotiating|settling|waiting))\b)"
-    r"|\b(?:cut|cutting)\s+my\s?self\b(?!\s+(?:(?:some\s+)?slack|(?:a\s+)?break|off|short|while|shaving|cooking|chopping"
-    r"|on\s+(?:a|the|some)\s+(?:paper|knife|glass|box|can))\b)"
+    r"|(?<!be\s)(?<!only\s)\b(?:hurt|hurting)\s+my\s?self\b(?!\s+(?:at\s+(?:the\s+)?(?:gym|work)|(?:while\s+)?" + _ACTIVITY
+    + r"|by\s+(?:not|taking|staying|turning|saying|asking|applying|negotiating|settling|waiting))\b)"
+    r"|\b(?:cut|cutting)\s+my\s?self\b(?!\s+(?:(?:some\s+)?slack|(?:a\s+)?break|off(?!\s+and\s+on)|short|(?:while\s+)?" + _ACTIVITY
+    + r"|on\s+(?:a|the|some)\s+(?:paper|knife|glass|box|can))\b)"
     r"|\b(?:end|ending|take|taking)\s+my\s+(?:own\s+)?life\b|\bend\s+it\s+all\b"
     r"|\b(?:want(?:ed)?\s+to|wanna)\s+die\b(?!\s+on\b)|\bwish\s+i\s+(?:was|were)\s+dead\b"
     r"|\bbetter\s+off\s+dead\b|\bno\s+reason\s+to\s+live\b"
@@ -256,20 +270,19 @@ _CRISIS = re.compile(
     r"|with\s+(?:an?\s+)?(?:pencil|pen|fork|stapler|coffee|caffeine|energy\s+drinks?|junk\s+food|fast\s+food)\b))"
     r"|\bdrown(?:ing)?\s+my\s?self\b(?!\s+in\s+(?!(?:the\s+|a\s+)?(?:lake|river|creek|canal|pond|bay|ocean|sea|bath(?:tub)?|tub|pool|water)\b))"
     r"|\b(?:slit|slitting|slash|slashing|cut|cutting)\s+my\s+(?:wrists?|throat)\b"
-    r"|\bcutting\s+again\b|\b(?:been|started|start|keep|kept)\s+cutting(?=\s*(?:[.!?,]|$))"
+    r"|\bcutting\s+again\b"
     r"|\b(?:burn|burning|burned|burnt|starve|starving|starved|scratch|scratching|scratched)\s+my\s?self\s+on\s+purpose\b"
-    r"|\b(?:throw|throwing|threw)\s+my\s?self\s+(?:off\b(?!\s+(?:balance|track|guard|course)\b)|in\s+front\s+of|under)\b"
+    r"|\b(?:throw|throwing|threw)\s+my\s?self\s+"
+    r"(?:off\b(?!\s+(?:balance|track|guard|course)\b)|in\s+front\s+of\b|under\b(?!\s+the\s+bus\b))"
     r"|\b(?:jump|jumping|step|stepping|walk|walking)\s+in\s+front\s+of\s+(?:an?|the)\s+(?:train|bus|car|truck|subway|tram)\b"
-    # An overdose, unless it's on or of something that isn't a drug ("overdosed on LeetCode", "overdosing on mock
-    # interviews"), or it names a kind of work ("overdose prevention"). "On purpose" counts.
-    r"|(?:\boverdosed\b|\bo\.?d(?:'d|'ed)\b)(?!\s+(?:on|of)\s+(?!" + _DRUGS + r"))"
-    r"|(?:(?<!caffeine\s)(?<!coffee\s)(?<!sugar\s)\boverdos(?:e|ing)\b|\bo\.?d'?ing\b"
-    r"|\b(?:want(?:ed)?\s+to|wanna|going\s+to|gonna|about\s+to|trying\s+to)\s+(?:just\s+)?o\.?d\b(?!')"
-    r"(?!\s+(?:roles?|teams?|consult\w*|departments?|positions?|jobs?|work|field|programs?|functions?|practice"
-    r"|be|and|or|is|as|in|at)\b))"
+    # An overdose: said as done ("I overdosed", "I OD'd"), as a plan or a thought ("going to overdose", "thinking about
+    # OD'ing", "take an overdose"), or "overdosing tonight", "again" or "on purpose". Either way not on or of something
+    # that isn't a drug ("overdosed on LeetCode", "going to overdose on mock interviews"). The bare noun is work talk:
+    # "an overdose prevention program", "overdose research", "a caffeine overdose".
+    r"|(?:\boverdosed\b|\bo\.?d(?:'d|'ed)\b"
+    r"|" + _PLAN + r"(?:overdos(?:e|ing)|o\.?d(?:'?ing)?)\b(?!')|\b(?:take|took|taking|have|had)\s+an\s+overdose\b"
+    r"|\boverdos(?:e|ing)\b(?=\s+(?:tonight|again|on\s+purpose)\b))"
     r"(?!\s+(?:on|of)\s+(?!" + _DRUGS + r"))"
-    r"(?!\s+(?:prevention|deaths?|response|reversal|crisis|epidemic|rates?|education|programs?|awareness|data|cases"
-    r"|calls|risk|training|kits?)\b)"
     # Pills: "taking all my pills", "a bottle of pills". "I take all my meds" and "all my meds as prescribed",
     # "at night" or "and then" are a routine.
     r"|\b(?:(?<!\bi\s)take|taking|took|swallow|swallowing|swallowed)\s+"
