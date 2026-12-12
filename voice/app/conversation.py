@@ -30,6 +30,7 @@ class Background:
     recent: tuple[PipelineEntry, ...] = ()  # current rows dated pipeline_days back through today
     feedback: tuple[FeedbackNote, ...] = ()  # the latest current feedback memories, newest first
     last_summary: str | None = None  # the previous session's summary, once the summary job writes one
+    followups: tuple[PipelineEntry, ...] = ()  # current rows compaction marked due: passed, not talked about since
 
 
 @dataclass

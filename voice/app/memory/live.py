@@ -145,21 +145,24 @@ def _session_uuid(session_id: str | None) -> UUID | None:
 
 def load_background(conn, user_id: UUID, tz: str, now: datetime, started: datetime, tuning: Tuning) -> Background:
     """What a session loads once, inside as_user(): the profile, the pipeline, the previous session and,
-    for the opener, the latest feedback. One pipeline read covers pipeline_days either side of today, in the
-    profile's zone. Today and after is Background.pipeline, today and before is Background.recent, so
-    today's rows are in both."""
+    for the opener, the latest feedback and the follow-ups. One pipeline read covers pipeline_days either side of
+    today, in the profile's zone, plus every row marked due. Today and after is Background.pipeline, today and
+    before is Background.recent, so today's rows are in both. Rows marked due, at any date, are Background.followups."""
     profile = store.load_profile(conn, user_id)
     today = now.astimezone(ZoneInfo(profile.timezone if profile else tz)).date()
     window = timedelta(days=tuning.pipeline_days)
-    rows = store.pipeline_between(conn, user_id, today - window, today + window)
+    start, end = today - window, today + window
+    rows = store.pipeline_between(conn, user_id, start, end, due=True)
     last, summary = store.previous_session(conn, user_id, started) or (None, None)
+    within = [row for row in rows if row.next_date is not None and start <= row.next_date <= end]
     return Background(
         profile,
-        tuple(row for row in rows if row.next_date >= today),
+        tuple(row for row in within if row.next_date >= today),
         last,
-        recent=tuple(row for row in rows if row.next_date <= today),
+        recent=tuple(row for row in within if row.next_date <= today),
         feedback=tuple(store.recent_feedback(conn, user_id, tuning.opener_feedback)),
         last_summary=summary,
+        followups=tuple(row for row in rows if row.followup == "due"),
     )
 
 
@@ -246,6 +249,7 @@ class PostgresMemory:
             with store.as_user(conn, user_id):
                 store.append_turns(conn, UUID(session_id), turns)
                 store.mark_used(conn, user_id, used.memories)
+                store.mark_asked(conn, user_id, used.asked)
 
         await asyncio.to_thread(self._run, work)
 

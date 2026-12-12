@@ -465,7 +465,7 @@ def test_summarize_reports_how_long_openers_were_held():
 
 def test_the_opener_scenes_reach_each_lead():
     by_name = {s.name: s for s in SCENARIOS if s.group == "opener"}
-    leads = {"first": "first", "how-did-it-go": "how_did_it_go", "same-day": "same_day",
+    leads = {"first": "first", "how-did-it-go": "how_did_it_go", "follow-up": "how_did_it_go", "same-day": "same_day",
              "coming-up": "coming_up", "pick-up": "pick_up", "plain": "plain"}
     assert list(by_name) == list(leads)
     now_local = SAMPLE_NOW.astimezone(ZoneInfo(TZ))

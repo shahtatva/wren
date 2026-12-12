@@ -650,6 +650,8 @@ async def _wren(
     if user_text is None:  # the opening acts on no cue, and is held until it's whole to check it
         lead, today = _opening_lead(convo, now, tuning), now.astimezone(ZoneInfo(convo.tz)).date()
         cues, fallback = None, fixed_line(lead, today)
+        if lead.kind == "how_did_it_go" and lead.event is not None:
+            timing.asked_about = lead.event.id  # its save marks the row asked, so it's never asked about again
         fits = _fits_first_opening if lead.kind == "first" else _fits_opening
     elif step_out is not None:  # nor does the reply that just stepped out: a [mock] there is dropped
         cues, fallback = None, (CRISIS_FALLBACK if step_out == "crisis" else RETRY_LINE)

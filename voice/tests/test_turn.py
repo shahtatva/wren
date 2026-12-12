@@ -1244,3 +1244,20 @@ def test_an_interviewer_that_fails_its_first_question_starts_simple():
     later = ScriptedChat(["I"], ["I"])  # after an answer, asking to hear it again fits
     out = asyncio.run(_collect(run_turn(in_mock(2), "My answer.", retrieve=_no_memories, chat=later, timing=TurnTiming(5, "mock", "voice"))))
     assert out == ["I lost my train of thought. Could you say that again?"] and out[0].mock == 1
+
+
+def test_an_opening_that_asks_how_it_went_marks_that_row_asked():
+    went = PipelineEntry("Velloway Analytics", "BDR", "recruiter screen", date(2026, 10, 2), time(14, 0), None,
+                         id="p7", followup="due")
+    convo = conversation(turns=0)
+    convo.background = replace(convo.background, followups=(went,))
+    timing = TurnTiming(1, "checkin", "opening")
+    chat = FakeChat(["How did the Velloway screen go?"])
+    asyncio.run(_collect(run_turn(convo, None, retrieve=_no_memories, chat=chat, timing=timing, utcnow=lambda: NOW)))
+    assert timing.asked_about == "p7"
+
+
+def test_an_opening_with_any_other_lead_marks_nothing_asked():
+    timing = TurnTiming(1, "checkin", "opening")
+    opening_out(FakeChat([FITS]), timing)  # coming up: Sprout's screen tomorrow
+    assert timing.asked_about is None

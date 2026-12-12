@@ -419,6 +419,9 @@ OPENER_FEEDBACK = (
 )
 VELLOWAY = PipelineEntry("Velloway Analytics", "BDR", "recruiter screen", date(2026, 10, 15), time(14, 0), None)
 LAST_SUMMARY = "The user practiced the consulting club story and worked on ending it on the result."
+# The same screen twelve days back, before her last session and never talked about since: compaction marked it a
+# follow-up (due), so the opener asks about it although the seven-day rule wouldn't.
+FOLLOW_UP = replace(VELLOWAY, next_date=VELLOWAY.next_date - timedelta(days=12), id="sample-followup", followup="due")
 
 
 def opener_scene(**changes) -> Callable[[], Conversation]:
@@ -458,6 +461,7 @@ SCENARIOS = (
     # One opening per lead. An opening skips retrieval, so these take no notes.
     Scenario("first", "opener", opener_scene(last_session_at=None, pipeline=()), (None,)),
     Scenario("how-did-it-go", "opener", opener_scene(recent=(VELLOWAY,), feedback=OPENER_FEEDBACK), (None,)),
+    Scenario("follow-up", "opener", opener_scene(recent=(), followups=(FOLLOW_UP,), feedback=OPENER_FEEDBACK), (None,)),
     Scenario("same-day", "opener", opener_scene(
         last_session_at=SAMPLE_NOW - timedelta(hours=2, minutes=30), last_summary=LAST_SUMMARY, feedback=OPENER_FEEDBACK,
     ), (None,)),

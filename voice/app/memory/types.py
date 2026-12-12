@@ -70,6 +70,8 @@ class PipelineEntry:
     next_date: date | None
     next_time: time | None
     notes: str | None
+    id: str | None = None  # the row's id, so the opener can mark the one it asked about
+    followup: str | None = None  # None, "due" (compaction found it passed, untalked of) or "asked" (the opener did)
 
 
 @dataclass(frozen=True)

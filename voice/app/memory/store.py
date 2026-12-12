@@ -313,15 +313,30 @@ def load_profile(conn: psycopg.Connection, user_id: UUID, *, schema: str = "publ
 
 
 def pipeline_between(
-    conn: psycopg.Connection, user_id: UUID, start: date, end: date, *, schema: str = "public"
+    conn: psycopg.Connection, user_id: UUID, start: date, end: date, *, due: bool = False, schema: str = "public"
 ) -> list[PipelineEntry]:
-    """Current pipeline rows with a date from start to end, inclusive. Superseded rows are history."""
+    """Current pipeline rows with a date from start to end, inclusive, and with due, also every current row marked
+    as a follow-up (followup = 'due'), whatever its date. Superseded rows are history."""
     query = sql.SQL(
-        "select company, role, stage, next_date, next_time, notes from {} "
-        "where user_id = %s and superseded_by is null and next_date between %s and %s "
+        "select company, role, stage, next_date, next_time, notes, id::text, followup from {} "
+        "where user_id = %s and superseded_by is null and (next_date between %s and %s or (%s and followup = 'due')) "
         "order by next_date, next_time nulls last, company"
     ).format(sql.Identifier(schema, "pipeline"))
-    return [PipelineEntry(*row) for row in conn.execute(query, (user_id, start, end)).fetchall()]
+    return [PipelineEntry(*row) for row in conn.execute(query, (user_id, start, end, due)).fetchall()]
+
+
+def mark_asked(conn: psycopg.Connection, user_id: UUID, pipeline_id: str | None, *, schema: str = "public") -> None:
+    """The opener led with this row: it's never a follow-up again. None, or an id that isn't a uuid, does nothing."""
+    try:
+        row_id = UUID(pipeline_id) if pipeline_id else None
+    except ValueError:
+        row_id = None
+    if row_id is None:
+        return
+    query = sql.SQL("update {} set followup = 'asked' where id = %s and user_id = %s").format(
+        sql.Identifier(schema, "pipeline")
+    )
+    conn.execute(query, (row_id, user_id))
 
 
 # The profile fields the owner can change on the "What Wren knows" page. The time zone is set at the age step.

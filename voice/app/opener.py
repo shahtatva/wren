@@ -6,7 +6,8 @@ The code picks one lead (choose_lead) and the chat model words it, with that lea
 
 The leads, first match wins:
 - first: there's no earlier session. Wren says it's an AI, then asks about the search.
-- how_did_it_go: a pipeline event happened since the last session, at most window_days back. The latest.
+- how_did_it_go: a pipeline event happened since the last session, at most window_days back, or a row compaction
+  marked as a follow-up (due) has passed, at any age. The latest of them.
 - same_day: the last session was earlier today. Wren picks up from its summary, or checks in plainly
   without one, so a second visit never repeats what's coming up.
 - coming_up: the soonest event still ahead, at most window_days out, with the latest feedback.
@@ -57,6 +58,11 @@ def choose_lead(background: Background, now_local: datetime, window_days: int) -
     happened = [
         (at, entry) for entry in background.recent
         if (at := _event_at(entry, zone)) is not None and last < at <= now_local and entry.next_date >= today - window
+    ]
+    seen = {entry.id for _, entry in happened if entry.id is not None}
+    happened += [
+        (at, entry) for entry in background.followups
+        if entry.id not in seen and (at := _event_at(entry, zone)) is not None and at <= now_local
     ]
     if happened:
         return Lead("how_did_it_go", event=max(happened, key=lambda pair: pair[0])[1])
