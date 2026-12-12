@@ -203,7 +203,10 @@ class VoiceSession:
             self._spawn(self._ticker())
             await self._read_client()
         finally:
-            await self._shutdown()
+            try:
+                await self._shutdown()
+            finally:
+                self._let_go()  # even when shutdown is cancelled: one still counted as attached is never extracted
 
     async def _start(self) -> None:
         self.memory = await self.rt.memory.for_user(self.user_id)
@@ -268,17 +271,24 @@ class VoiceSession:
                 await stt.close()
             except Exception:
                 pass
-        if self.convo is not None and self.memory is not None:
+        # A reconnect may already be attached (a phone back before this socket was noticed gone): the session goes on.
+        others = self.convo is not None and self.convo.sockets > self._attached
+        if self.convo is not None and self.memory is not None and not others:
             try:
                 await self.memory.close_session(self.convo.session_id, self.user_id, datetime.now(timezone.utc))
             except Exception as e:
                 logger.warning("closing the session failed: %s: %s", type(e).__name__, e)
         if self._saves:
             await asyncio.wait(list(self._saves), timeout=5)
+        self._let_go()  # after the saves, so the job reads every turn
+
+    def _let_go(self) -> None:
+        """This socket stops counting on its conversation, and the extraction job looks at once. Once only."""
         if self._attached:
-            self.convo.sockets -= 1
+            self._attached = False
+            self.convo.detach()
             if self.rt.extraction is not None:
-                self.rt.extraction.wake()  # after the saves, so the job reads every turn
+                self.rt.extraction.wake()
 
     async def _reopen(self) -> None:
         try:

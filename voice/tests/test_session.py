@@ -1269,10 +1269,11 @@ def test_a_reconnect_shown_the_interviewer_keeps_it_when_the_old_socket_closes(c
                 shown, _ = wire.until("mock")
                 assert shown["on"] is True  # the reconnect is told the interviewer has the floor
                 old_socket.close()  # only now does the old socket close
+                convo = rt.registry.get(ready["session_id"])
                 deadline = time.monotonic() + 3
-                while not memory.closed and time.monotonic() < deadline:
+                while convo.sockets > 1 and time.monotonic() < deadline:
                     time.sleep(0.02)
-                assert memory.closed == [ready["session_id"]]
+                assert convo.sockets == 1 and memory.closed == []  # the new socket is attached: the session goes on
                 new.send_json({"type": "user_text", "text": "I studied information management."})
                 _, seen = wire.until("reply_end")
                 assert not [m for m in seen if m["type"] == "mock"]
@@ -1377,3 +1378,22 @@ def test_a_hello_for_an_extracted_session_starts_a_new_one():
         assert ready["session_id"] != old and ready["resumed"] is False
         play(ws, wire, turn=1)  # a new session gets its opening
     assert len(chat.calls) == 2
+
+
+def test_a_socket_that_lets_go_while_another_is_attached_doesnt_end_the_session():
+    # A phone that reconnects before the server notices the old socket died: the old socket's close mustn't mark
+    # the live session ended, or the database scan would take it for finished.
+    memory = RecordingMemory()
+    runtime = make_runtime(FakeChat([OPENING]), stt=None, memory=memory)
+    with ExitStack() as stack:
+        ws, wire, ready = stack.enter_context(voice_session(runtime))
+        play(ws, wire, turn=1)
+        session_id = ready["session_id"]
+        convo = runtime.registry.get(session_id)
+        with voice_session(runtime, session_id=session_id) as (ws2, wire2, ready2):
+            assert ready2["resumed"] is True and convo.sockets == 2
+            app.state.runtime = runtime  # the inner context clears it on the way out
+        _wait_for(lambda: convo.sockets == 1, seconds=3)
+        assert memory.closed == []
+    _wait_for(lambda: convo.sockets == 0, seconds=3)
+    assert memory.closed == [session_id]

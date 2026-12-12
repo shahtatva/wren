@@ -138,3 +138,17 @@ def test_reply_runs_join_only_neighbors():
     assert reply_runs(parts) == [("Why Sprout?", 1), ("Stepping out.", None), ("Back.", 1)]
     assert reply_runs(iter([("One.", None), ("Two.", None)])) == [("One. Two.", None)]
     assert reply_runs([]) == []
+
+
+def test_quiet_counts_from_when_the_last_socket_let_go(monkeypatch):
+    # Listening without a turn for ten minutes, then the phone locks: a reconnect within five minutes still resumes.
+    from app import conversation
+
+    registry = ConversationRegistry()
+    convo = convo_at("s1", 100.0, sockets=1)
+    registry.put(convo)
+    monkeypatch.setattr(conversation.time, "monotonic", lambda: 700.0)
+    convo.detach()
+    assert convo.sockets == 0 and convo.last_active == 700.0
+    assert registry.take_over(now=701.0, after_s=300.0, off_after_s=1800.0) == []
+    assert registry.take_over(now=1000.0, after_s=300.0, off_after_s=1800.0) == [convo]

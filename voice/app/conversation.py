@@ -83,6 +83,12 @@ class Conversation:
         """The mode this turn runs in: "mock" while the interviewer has the floor, else the session's."""
         return "mock" if self.mock is not None and self.mock.on else self.mode
 
+    def detach(self) -> None:
+        """A socket let go. Quiet counts from now, not from the last turn: someone who listened for ten minutes
+        and then lost the connection can still come back within extract_after_s and pick up where they were."""
+        self.sockets -= 1
+        self.last_active = time.monotonic()
+
     def next_turn_id(self) -> str:
         return f"{self.session_id}:t{len(self.turns) + 1:02d}"
 
