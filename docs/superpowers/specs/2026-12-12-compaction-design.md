@@ -61,7 +61,7 @@ Follow-ups for a user who comes back after more than a week wait for the next ru
 - The repo is public, so the logs are public too. The counts-only output above exists for this reason.
 - GitHub disables scheduled workflows after 60 days with no commits to the repo.
 
-**Model:** `GEMINI_COMPACT_MODEL`, empty means `GEMINI_FLASH_MODEL`. One call per user per night, from Flash's 20 a day that extraction also uses. A user with no groups costs no call.
+**Model:** `GEMINI_COMPACT_MODEL` is `gemini-4-hydrogen`, the model E4 measured. It's set in `voice/.env.example` and in the repo variable the workflow reads. It has its own 20 calls a day, so compaction leaves Flash's 20 to extraction. Empty means `GEMINI_FLASH_MODEL`. Each run makes one call per user, and a user with no groups costs no call.
 
 ## Boundaries
 
