@@ -125,30 +125,43 @@ One user, 15 memories, one group of 3 at 0.80. Gemini proposed no change, and no
 
 ### E4
 
-**Not logged yet.** On 2026-12-12, Gemini Flash answered "503 high demand" and then 429 through every retry, so no run finished and nothing partial was logged. After that, the final review's prompt rewrite voided the three judgements that had been cached.
+Logged 2026-12-16 at 2bdb021, with `gemini-4-hydrogen` judging every group. The baseline is E1 atomic: the row at 075a2ec, logged in cab8a94. Its memory count is the `none` arm's, which loads the same memories.
 
-**Runbook.** The command is the same whoever runs it, and nothing needs to be built first.
+| Metric | Baseline | `merge` | Δ | `nightly` | Δ |
+| --- | --- | --- | --- | --- | --- |
+| Recall@5 | 1.0 | 0.983 | −0.017 | 0.983 | −0.017 |
+| Stale-fact rate | 0 | 0 | 0 | 0 | 0 |
+| Tokens per turn | 134.5 | 143.6 | +9.1 | 145.5 | +11.0 |
+| Latency p95 (ms) | 1018.7 | 979.6 | −39.1 | 979.8 | −38.9 |
+| Memories after the last night | 134 | 119 | −15 | 95 | −39 |
 
-1. **Pick the judge model.** Use one model for the whole run, or the result mixes two models' judgements.
-   - The recommendation is `gemini-4-hydrogen`. It has its own free quota (5 a minute, 20 a day), so it doesn't compete with live extraction's 3.8 Flash. A probe on 2026-12-12 returned valid structured output in 41 s, and the judge now waits up to 180 s (`JUDGE_TIMEOUT_MS`).
-   - The alternative is 3.8 Flash: leave `GEMINI_COMPACT_MODEL` unset. That shares the 20 a day with extraction.
-2. **Make sure the tree is clean.** A dirty tree logs rows as `-dirty`. Commit or stash the owner's `web/.vercelignore` line around the run: `git stash push -- web/.vercelignore`, then afterwards `git stash pop`.
-3. **Run it** from the repo root with `voice/.venv` active:
+The `none` arm matched the baseline exactly (recall@5 1.0, stale 0, 134.5 tokens, 134 memories), so the arms are comparable.
+
+**What Hydrogen did.** It made 25 judgements. 16 proposed no change, and the other 9 proposed 15 merges of 31 memories. It proposed no supersedes. In `merge`, 14 merges took 134 memories to 119. `nightly` merged once more on its final night, then dropped 23 memories, which left 95.
+
+**The one lost probe.** Both compacted arms miss the same probe, p-maya-20: "Which habits should I fix before the Tessellate panel?" Its gold memory, about a "tell me about yourself" answer that rambled past two minutes, is unchanged in every arm. Without compaction it ranks 5th. Compaction merged two duplicate memories about panel nerves (sessions 1 and 10) into one, and the merged text ranks 5th instead. That pushes the gold memory to 6th. So it's a ranking edge, not a lost fact. The live context takes 8 memories, so a reply would still see it. A replay from the cache gave the same numbers, so the result is fixed for these judgements. A fresh set of judgements could merge differently.
+
+**Verdicts:**
+
+- **`merge`: keep.** It has 11% fewer memories, no stale facts, and recall within one probe, which was the bar for this change.
+- **`nightly`: keep.** In the drop rule's worst case (no usage recorded, a user back after a month), it removes 29% of the memories. That costs no recall and no stale facts beyond `merge`'s one probe.
+- **The cost is tokens.** Merged memories are longer, so tokens per turn rise 7% (`merge`) and 8% (`nightly`).
+- **Latency comes from the harness setup, not from compaction.** Every row since October sits near 1000 ms at p95, the baseline included. Compaction runs off the live path.
+
+**How it ran.** It took three tries, all on Hydrogen:
+
+1. On 2026-12-14, Hydrogen's 20 calls a day ran out after 18 judgements.
+2. The next try got 6 more. Then 503s and a timeout used up that day's quota, because failed requests count against it.
+3. The try after the quota reset needed one call, and it logged the rows.
+
+Every judgement is cached in `evals/.cache/compact/` by model and prompt, so this command now reruns without calling Gemini:
 
         GEMINI_COMPACT_MODEL=gemini-4-hydrogen python -m evals.run --experiment E4 --change "compaction on gemini-4-hydrogen at SIMILARITY 0.80: merge = merge and supersede after each eval day; nightly = merge plus drops 31 days after the last session (no usage recorded, worst case)"
 
-   It makes about 33 judge calls, so expect two days. When the day's quota runs out, the run stops and logs nothing. Every finished call is cached in `evals/.cache/compact/`, keyed by model and prompt, so the same command the next day carries on where it stopped.
-4. **When the rows land:**
-   - Compare each arm with E1 atomic at cab8a94 (recall@5 1.0, stale 0, 134.5 tokens), in the memory-evals table format.
-   - Fill in the memory counts from the change text.
-   - Commit `evals/results.csv` with this section filled in.
-5. **If it ran on Hydrogen and the result holds,** make Hydrogen the model the job runs with:
-   - `GEMINI_COMPACT_MODEL=gemini-4-hydrogen` in `voice/.env.example`
-   - the repo variable `GEMINI_COMPACT_MODEL` for the workflow
+**What E4 can't show.** Read the result as a check that compaction does no harm, at a ceiling. E1 atomic already scores recall@5 1.0 and a stale-fact rate of 0, so E4 can only tie or regress on those two numbers. Its gain shows in the memory count.
 
-   What runs should be what E4 measured.
-
-Read the result as a check that compaction does no harm, at a ceiling. E1 atomic already scores recall@5 1.0 and a stale-fact rate of 0, so E4 can only tie or regress on those two numbers. Its gain shows in the memory count. Scoring is by turns, and a merged memory cites every turn its members cited, so E4 can't tell when a merged text loses a gold detail. A text-level check would close that gap: a probe's gold names and numbers must appear in a top-5 memory's text. It changes what results.csv measures, so it's the owner's call.
+- **A lost detail.** Scoring is by turns, and a merged memory cites every turn its members cited. So E4 can't tell when a merged text loses a gold detail. A text-level check would close that gap: a probe's gold names and numbers must appear in a top-5 memory's text. That changes what results.csv measures, so it's the owner's call.
+- **Supersede.** Hydrogen proposed no supersedes, so this run didn't test that path. The stale-fact rate of 0 shows that corrections still win, not that compaction's supersede works.
 
 ## Changes after the final review
 
