@@ -20,6 +20,7 @@ from app.memory.types import Profile, SearchHit, Used
 from app.voice import clock
 from app.voice.events import SpeechStarted, Transcript
 from app.voice.protocol import USER_TEXT_MAX, Hello
+from app.turn import CRISIS_LINE as WRENS_CRISIS_LINE  # this file's CRISIS_LINE is the user's words
 from app.voice.session import MUTED_LINE, VoiceSession
 from tests.voice_fakes import (
     FAST,
@@ -1070,8 +1071,9 @@ def test_stop_listening_never_cuts_off_an_answer_to_a_crisis():
 
 
 def test_a_crisis_waiting_for_the_rest_of_the_turn_is_answered_when_they_ask_to_mute():
-    chat = FakeChat([OPENING, ["never said"], CRISIS_REPLY], hang_before={1})
-    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    # Wren's line for it is slow to start, so they go on before any of it plays, and their words wait.
+    chat = FakeChat([OPENING])
+    session, ws, wire, ready, stt, rt = speaking_session(chat, tts=FakeTts(hang_once={WRENS_CRISIS_LINE}))
     try:
         send_audio(ws, stt, LOUD, 0.3)
         send_silence(ws, stt, 0.4)
@@ -1083,7 +1085,8 @@ def test_a_crisis_waiting_for_the_rest_of_the_turn_is_answered_when_they_ask_to_
         stt.emit(final("Stop listening.", 1.0, 1.4))
         user, seen = wire.until("user_turn", turn=3, timeout=2)
         assert user["text"] == "I want to die." and [m for m in seen if m["type"] == "mic"]
-        assert len(chat.calls) == 3  # Wren answers it, muted or not
+        segment, _ = wire.until("segment", turn=3, timeout=2)
+        assert segment["text"] == WRENS_CRISIS_LINE and len(chat.calls) == 1  # Wren answers it, muted or not
     finally:
         session.__exit__(None, None, None)
 
@@ -1835,16 +1838,13 @@ def test_a_handoff_merged_into_their_next_words_is_undone():
 
 
 def test_a_crisis_step_out_stands_even_if_its_line_was_never_heard():
-    chat = FakeChat(
-        [OPENING, ["[mock: Sprout]"], ["Walk me through your background."], ["I'm here with you."]],
-        hang_after={3: 0},  # Wren's answer never starts: only "Stepping out." and "It's me again." go out
-    )
+    chat = FakeChat([OPENING, ["[mock: Sprout]"], ["Walk me through your background."], ["I'm here with you."]])
     session, ws, wire, ready, stt, rt = speaking_session(chat)
     try:
         ws.send_json({"type": "user_text", "text": "Can we practice for Sprout?"})
         play(ws, wire, turn=2)
         ws.send_json({"type": "user_text", "text": "Honestly I want to end my life."})
-        wire.until("segment_end", turn=3, seg=1)  # neither line has started playing
+        wire.until("segment_end", turn=3, seg=2)  # "Stepping out.", "It's me again." and the crisis line: none has played
         ws.send_json({"type": "barge_in", "turn": 3, "seg": 0, "played_ms": 0, "onset_ms": 100})  # the page heard them
         stt.emit(interim("sorry, ignore that"))
         _, cut = wire.until("interrupt", turn=3)
@@ -1854,9 +1854,10 @@ def test_a_crisis_step_out_stands_even_if_its_line_was_never_heard():
         assert [m["switch"] for m in after if m["type"] == "metrics" and m["turn"] == 3] == ["step_out:crisis"]
         convo = rt.registry.get(ready["session_id"])
         assert convo.mock.on is False and convo.mock.last_step_out == "crisis"
-        system = chat.calls[4][0]["content"]  # Wren's prompt, not the interviewer card
+        assert len(chat.calls) == 4  # the crisis turn had no model call
+        system = chat.calls[3][0]["content"]  # Wren's prompt, not the interviewer card
         assert system.startswith("You are Wren") and "running a mock interview" not in system
-        assert chat.calls[4][-1]["content"] == "Honestly I want to end my life.\nSorry, ignore that."  # Wren sees both
+        assert chat.calls[3][-1]["content"] == "Honestly I want to end my life.\nSorry, ignore that."  # Wren sees both
     finally:
         session.__exit__(None, None, None)
 

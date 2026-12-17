@@ -47,8 +47,9 @@ def load_records(path: Path) -> list[dict]:
 def summarize(records: list[dict]) -> list[dict]:
     groups: dict[str, list[dict]] = {}
     for record in records:
-        # The mute line is a fixed line with no model call: it would make the figures look faster than they are.
-        if record.get("ttfa_ms") is not None and record.get("switch") != "mute":
+        # The mute and crisis lines are fixed lines with no model call: they would make the figures look faster than
+        # they are.
+        if record.get("ttfa_ms") is not None and record.get("switch") not in ("mute", "crisis", "step_out:crisis"):
             groups.setdefault(f"{record.get('mode')} {record.get('input')}", []).append(record)
     rows = []
     for group, turns in sorted(groups.items()):

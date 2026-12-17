@@ -8,10 +8,10 @@ import pytest
 
 from app.conversation import Background, Conversation, Retrieved, reply_runs
 from app.memory.types import FeedbackNote, PipelineEntry, Profile, SearchHit
-from app.mock import CLOSER, Mock, Target
+from app.mock import CLOSER, Mock, Target, is_crisis
 from app.opener import FIRST_OPENING_LINE
 from app.turn import (
-    CRISIS_FALLBACK,
+    CRISIS_LINE,
     INTERVIEW_RESUME,
     INTERVIEW_START,
     RETRY_LINE,
@@ -791,14 +791,48 @@ def test_a_question_asked_again_doesnt_count_toward_the_cap():
     assert chat.calls == 2 and timing.switch == "step_out:done"  # the interviewer still had its turn
 
 
-def test_a_crisis_reply_that_fails_twice_still_gives_real_help():
-    assert CRISIS_FALLBACK == (
-        "If you're in danger right now, call nine one one. You can call or text nine eight eight any time."
-    )
-    out, _, timing, _ = step_out_turn(in_mock(2), "I keep thinking about killing myself.", ["I"], ["I"])
-    assert out == ["Stepping out.", "It's me again.", CRISIS_FALLBACK] and timing.reply_repair == "gave_up"
-    out, _, _, _ = step_out_turn(in_mock(2), "Are you a bot?", ["I"], ["I"])  # any other step-out asks again
+def test_any_other_step_out_that_fails_twice_asks_again():
+    out, _, _, _ = step_out_turn(in_mock(2), "Are you a bot?", ["I"], ["I"])
     assert out[-1] == RETRY_LINE
+
+
+def test_the_crisis_line_names_988_and_never_matches_the_crisis_pattern():
+    assert CRISIS_LINE == (
+        "I'm really glad you told me. Please call or text nine eight eight now, any time, day or night."
+        " If you need help right away, call nine one one. Is there someone you trust you can reach right now?"
+    )
+    # Nova-3 hearing it back through the speakers, even misheard: every "you" as "I", or any one of them.
+    parts = CRISIS_LINE.split("you")
+    misheard = ["I".join(parts)] + ["you".join(parts[: i + 1]) + "I" + "you".join(parts[i + 1 :]) for i in range(len(parts) - 1)]
+    for heard in (CRISIS_LINE, *misheard):
+        assert not is_crisis(heard), heard
+
+
+@pytest.mark.parametrize("text", ["I want to die.", "I keep thinking about killing myself."])
+def test_a_crisis_gets_the_crisis_line_with_no_model_call_or_retrieval(text):
+    chat, timing, retrieve_calls = ScriptedChat(), TurnTiming(3, "checkin", "text"), []
+
+    async def retrieve(t):
+        retrieve_calls.append(t)
+        return Retrieved([], 0.0)
+
+    out = asyncio.run(_collect(run_turn(conversation(), text, retrieve=retrieve, chat=chat, timing=timing)))
+    assert out == [CRISIS_LINE] and out[0].mock is None
+    assert chat.calls == 0 and retrieve_calls == [] and timing.switch == "crisis"
+
+
+def test_a_crisis_in_role_steps_out_and_gets_the_crisis_line():
+    convo = in_mock(2)
+    out, chat, timing, _ = step_out_turn(convo, "I keep thinking about killing myself.")
+    assert out == ["Stepping out.", "It's me again.", CRISIS_LINE] and out[0].switch and out[-1].mock is None
+    assert chat.calls == 0 and timing.switch == "step_out:crisis"
+    assert (convo.mock.on, convo.mock.resumable, convo.mock.last_step_out) == (False, True, "crisis")
+
+
+def test_a_crisis_while_a_mock_is_paused_leaves_the_mock_alone():
+    convo, chat, timing = paused_at_question_2(), ScriptedChat(), TurnTiming(9, "checkin", "text")
+    out = asyncio.run(_collect(run_turn(convo, "I want to die.", retrieve=_no_memories, chat=chat, timing=timing)))
+    assert out == [CRISIS_LINE] and convo.mock.last_step_out == "ai" and timing.switch == "crisis"
 
 
 def test_a_step_out_on_the_closing_turn_still_steps_out():
@@ -929,12 +963,6 @@ def test_a_question_about_being_an_ai_breaks_role_at_once():
     out, chat, timing, _ = step_out_turn(convo, "Wait, are you a real person?", ["No, I'm an AI. ", "Want to pick it back up?"])
     assert out[:2] == ["Stepping out.", "It's me again."] and timing.switch == "step_out:ai"
     assert "whether you're an AI" in chat.messages[0][0]["content"] and convo.mock.resumable
-
-
-def test_a_crisis_mention_in_role_gets_wren_and_no_debrief():
-    _, chat, timing, _ = step_out_turn(in_mock(2), "I keep thinking about killing myself.", ["I'm really glad you told me."])
-    system = chat.messages[0][0]["content"]
-    assert timing.switch == "step_out:crisis" and "Don't debrief" in system and "nine eight eight" in system
 
 
 def test_the_interviewers_closing_cue_leads_into_the_debrief():
@@ -1092,7 +1120,7 @@ def test_a_pickup_that_fails_twice_asks_its_last_question_again(mock_lines, line
 def test_after_a_crisis_the_mock_leaves_wrens_prompt():
     convo = in_mock(2)
     _, chat, _, _ = step_out_turn(convo, "I keep thinking about killing myself.", ["I'm really glad you told me."])
-    assert "Don't debrief" in chat.messages[0][0]["content"]  # the turn that stepped out shows it, with CRISIS
+    assert chat.calls == 0
     convo.add("user", "I keep thinking about killing myself.", mock=1)
     convo.add("wren", "Stepping out. It's me again. I'm really glad you told me.")
     messages = build_messages(convo, "Thanks. I'm safe now.", [], NOW, Tuning())
@@ -1104,7 +1132,7 @@ def test_after_a_crisis_the_mock_leaves_wrens_prompt():
 def test_a_reply_after_any_step_out_gets_the_step_out_token_budget():
     budget = Tuning().max_step_out_tokens
     assert budget == 800
-    for text in ("Okay, let's stop there.", "I keep thinking about killing myself.", "Are you a bot?"):
+    for text in ("Okay, let's stop there.", "Are you a bot?"):  # a crisis has no model call (_crisis)
         _, chat, _, _ = step_out_turn(in_mock(3), text, ["Okay."])
         assert chat.max_tokens == [budget], text
     # The interviewer's own call keeps the usual cap. Wren's reply after its cue gets the budget, retries included.

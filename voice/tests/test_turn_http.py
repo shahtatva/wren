@@ -8,6 +8,7 @@ from app.main import app
 from app.memory.live import NoMemory
 from app.voice.protocol import USER_TEXT_MAX
 from app.memory.types import SearchHit, Used
+from app.turn import CRISIS_LINE
 from tests.voice_fakes import ORIGIN, FakeAuth, FakeChat, FlakyMemory, RecallingMemory, RecordingMemory, SavingMemory, make_runtime
 
 SIGNED_IN = UUID("0b8d1f4e-9c2a-4f6e-8a1d-3e5f7a9b1c2d")
@@ -65,6 +66,26 @@ def test_post_turn_hands_off_and_keeps_the_mock_across_requests():
         assert [(r["speaker"], r.get("as")) for r in memory.appended] == [
             ("user", None), ("wren", None), ("wren", "interviewer"), ("user", None), ("wren", "interviewer")]
         assert memory.appended[3]["mock"] == 1
+    finally:
+        app.state.runtime = None
+
+
+def test_post_turn_answers_a_crisis_with_the_crisis_line():
+    chat = FakeChat([["[mock: Sprout]"], ["Walk me through your background."]])
+    app.state.runtime = make_runtime(chat)
+    try:
+        with TestClient(app, client=("127.0.0.1", 50000)) as client:
+            alone = lines(client.post("/turn", json={"text": "I want to die."}, headers={"origin": ORIGIN}))
+            assert chat.calls == []
+            first = lines(client.post("/turn", json={"text": "Can we practice for Sprout?"}, headers={"origin": ORIGIN}))
+            session_id = first[0]["session_id"]
+            in_role = lines(client.post("/turn", json={"text": "I want to die.", "session_id": session_id}, headers={"origin": ORIGIN}))
+        assert [m["text"] for m in alone if m["type"] == "segment"] == [CRISIS_LINE]
+        assert alone[-1]["metrics"]["switch"] == "crisis"
+        assert [m["text"] for m in in_role if m["type"] == "segment"] == ["Stepping out.", "It's me again.", CRISIS_LINE]
+        assert [m["on"] for m in in_role if m["type"] == "mock"] == [False]
+        assert in_role[-1]["metrics"]["switch"] == "step_out:crisis"
+        assert len(chat.calls) == 2  # the handoff and the first question: the crisis turns had no model call
     finally:
         app.state.runtime = None
 

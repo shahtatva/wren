@@ -86,10 +86,12 @@ class FakeStt:
 
 
 class FakeTts:
-    """`spoken` records every segment as (text, in_role): in_role is True when the interviewer says it."""
+    """`spoken` records every segment as (text, in_role): in_role is True when the interviewer says it. The first
+    time a text in `hang_once` is streamed, it waits before any audio until cancelled, like Aura slow to start."""
 
-    def __init__(self, chunks=2, error=None):
+    def __init__(self, chunks=2, error=None, hang_once=()):
         self.chunks, self.error, self.spoken, self.warmed = chunks, error, [], 0
+        self.hang_once = set(hang_once)
 
     async def warm(self):
         self.warmed += 1
@@ -98,6 +100,9 @@ class FakeTts:
         self.spoken.append((text, in_role))
         if self.error:
             raise self.error
+        if text in self.hang_once:
+            self.hang_once.discard(text)
+            await asyncio.sleep(3600)
         for _ in range(self.chunks):
             await asyncio.sleep(0)
             yield b"\x01\x00" * (SEGMENT_BYTES // 2)
