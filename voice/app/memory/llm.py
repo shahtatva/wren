@@ -25,13 +25,19 @@ def client(settings: Settings) -> genai.Client:
     return _client(settings.gemini_api_key)
 
 
-def generate_json(prompt: str, schema: type[T], settings: Settings, *, model: str | None = None) -> T:
+def generate_json(
+    prompt: str, schema: type[T], settings: Settings, *, model: str | None = None, timeout_ms: int | None = None
+) -> T:
     """One structured-output call, on Flash unless another model is named. No temperature: newer Flash
-    models deprecate it, and the eval harness caches outputs instead."""
+    models deprecate it, and the eval harness caches outputs instead. timeout_ms overrides the client's
+    GEMINI_TIMEOUT_MS for this call, for a slow model in a background job."""
     response = client(settings).models.generate_content(
         model=model or settings.gemini_flash_model,
         contents=prompt,
-        config=types.GenerateContentConfig(response_mime_type="application/json", response_schema=schema),
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json", response_schema=schema,
+            http_options=types.HttpOptions(timeout=timeout_ms) if timeout_ms else None,
+        ),
     )
     return schema.model_validate_json(response.text)
 

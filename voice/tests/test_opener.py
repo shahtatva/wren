@@ -20,8 +20,8 @@ def row(company, day, at=None, stage="recruiter screen"):
     return PipelineEntry(company, None, stage, day, at, None)
 
 
-def lead(last=TUESDAY, recent=(), pipeline=(), feedback=(), summary=None, now=NOW):
-    background = Background(None, pipeline, last, recent=recent, feedback=feedback, last_summary=summary)
+def lead(last=TUESDAY, recent=(), pipeline=(), feedback=(), summary=None, now=NOW, followups=()):
+    background = Background(None, pipeline, last, recent=recent, feedback=feedback, last_summary=summary, followups=followups)
     return choose_lead(background, now, 7)
 
 
@@ -120,3 +120,25 @@ def test_every_fixed_line_fits_the_opener_shape():
         line = fixed_line(chosen, NOW.date())
         assert len(line.split()) < 20 and len(re.split(r"(?<=[.!?])\s+", line)) <= 2, line
         assert line.count("?") == 1 and line.endswith("?") and not re.search(r"\d", line), line
+
+
+def due(company, day, at=None, id="p1"):
+    """A row compaction marked as a follow-up: its event passed and hasn't come up since."""
+    return PipelineEntry(company, None, "recruiter screen", day, at, None, id=id, followup="due")
+
+
+def test_a_due_follow_up_beyond_the_window_is_asked_about():
+    weeks_ago = due("Velloway Analytics", date(2026, 10, 3), time(14, 0))  # twelve days back, past the seven-day rule
+    assert lead(followups=(weeks_ago,), pipeline=(SPROUT,)) == Lead("how_did_it_go", event=weeks_ago)
+
+
+def test_the_latest_of_a_due_follow_up_and_an_event_since_the_last_session_wins():
+    since = row("Corvid Labs", date(2026, 10, 14), time(9, 0))
+    older, later = due("Velloway Analytics", date(2026, 10, 3)), due("Quillbase", date(2026, 10, 14), time(15, 0), id="p2")
+    assert lead(recent=(since,), followups=(older,)).event == since
+    assert lead(recent=(since,), followups=(older, later)).event == later
+
+
+def test_a_due_follow_up_still_ahead_is_not_asked_about():
+    ahead = due("Velloway Analytics", date(2026, 10, 20), time(14, 0))
+    assert lead(followups=(ahead,)) == Lead("plain")

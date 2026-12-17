@@ -26,6 +26,7 @@ class Settings:
     supabase_url: str
     supabase_secret_key: str
     gemini_summary_model: str = ""  # the session summary's model. Empty: gemini_flash_model
+    gemini_compact_model: str = ""  # nightly compaction's model. Empty: gemini_flash_model
     # Run session-end extraction in this server. Off unless WREN_EXTRACT_SESSIONS=1: a local server shares the
     # production database, and would extract real sessions (and test sessions) with whatever code is checked out.
     extract_sessions: bool = False
@@ -50,7 +51,25 @@ def load_settings() -> Settings:
         supabase_url=_require("SUPABASE_URL"),
         supabase_secret_key=_require("SUPABASE_SECRET_KEY"),
         gemini_summary_model=os.environ.get("GEMINI_SUMMARY_MODEL", "").strip(),
+        gemini_compact_model=os.environ.get("GEMINI_COMPACT_MODEL", "").strip(),
         extract_sessions=os.environ.get("WREN_EXTRACT_SESSIONS", "").strip() == "1",
+    )
+
+
+def load_job_settings() -> Settings:
+    """Settings for the nightly compaction job (app.tools.compact), which runs on GitHub Actions with two secrets:
+    the Gemini key and the database URL. Keys it never uses are left empty."""
+    load_dotenv(ENV_FILE, override=False)
+    return Settings(
+        gemini_api_key=_require("GEMINI_API_KEY"),
+        gemini_flash_model=_require("GEMINI_FLASH_MODEL"),
+        gemini_embed_model=_require("GEMINI_EMBED_MODEL"),
+        groq_api_key="",
+        groq_rewrite_model="",
+        database_url=_require("DATABASE_URL"),
+        supabase_url="",
+        supabase_secret_key="",
+        gemini_compact_model=os.environ.get("GEMINI_COMPACT_MODEL", "").strip(),
     )
 
 

@@ -25,7 +25,7 @@ from app.memory import store
 from app.memory.embed import embed_texts
 from app.memory.retrieve import retrieve as run_retrieval
 from app.memory.rewrite import rewrite_questions
-from app.memory.types import InterviewFields, KnownInterview, KnownMemory, Knows, Profile
+from app.memory.types import InterviewFields, KnownInterview, KnownMemory, Knows, Profile, Used
 from app.voice.tuning import Tuning
 
 logger = logging.getLogger(__name__)
@@ -47,7 +47,8 @@ class Memory(Protocol):
 
     async def retrieve(self, user_id: UUID, text: str) -> Retrieved: ...
 
-    async def append(self, session_id: str, user_id: UUID, turns: list[dict]) -> None: ...
+    # Saving a turn also stamps what it used (types.Used): last_used_at on its memories, and the follow-up it asked.
+    async def append(self, session_id: str, user_id: UUID, turns: list[dict], used: Used = Used()) -> None: ...
 
     async def close_session(self, session_id: str, user_id: UUID, now: datetime) -> None: ...
 
@@ -86,7 +87,7 @@ class NoMemory:
     async def retrieve(self, user_id, text):
         return Retrieved([], 0.0, fallback="memory off")
 
-    async def append(self, session_id, user_id, turns):
+    async def append(self, session_id, user_id, turns, used=Used()):
         return None
 
     async def close_session(self, session_id, user_id, now):
@@ -144,21 +145,24 @@ def _session_uuid(session_id: str | None) -> UUID | None:
 
 def load_background(conn, user_id: UUID, tz: str, now: datetime, started: datetime, tuning: Tuning) -> Background:
     """What a session loads once, inside as_user(): the profile, the pipeline, the previous session and,
-    for the opener, the latest feedback. One pipeline read covers pipeline_days either side of today, in the
-    profile's zone. Today and after is Background.pipeline, today and before is Background.recent, so
-    today's rows are in both."""
+    for the opener, the latest feedback and the follow-ups. One pipeline read covers pipeline_days either side of
+    today, in the profile's zone, plus every row marked due. Today and after is Background.pipeline, today and
+    before is Background.recent, so today's rows are in both. Rows marked due, at any date, are Background.followups."""
     profile = store.load_profile(conn, user_id)
     today = now.astimezone(ZoneInfo(profile.timezone if profile else tz)).date()
     window = timedelta(days=tuning.pipeline_days)
-    rows = store.pipeline_between(conn, user_id, today - window, today + window)
+    start, end = today - window, today + window
+    rows = store.pipeline_between(conn, user_id, start, end, due=True)
     last, summary = store.previous_session(conn, user_id, started) or (None, None)
+    within = [row for row in rows if row.next_date is not None and start <= row.next_date <= end]
     return Background(
         profile,
-        tuple(row for row in rows if row.next_date >= today),
+        tuple(row for row in within if row.next_date >= today),
         last,
-        recent=tuple(row for row in rows if row.next_date <= today),
+        recent=tuple(row for row in within if row.next_date <= today),
         feedback=tuple(store.recent_feedback(conn, user_id, tuning.opener_feedback)),
         last_summary=summary,
+        followups=tuple(row for row in rows if row.followup == "due"),
     )
 
 
@@ -240,10 +244,18 @@ class PostgresMemory:
 
         return await asyncio.to_thread(work)
 
-    async def append(self, session_id, user_id, turns):
+    async def append(self, session_id, user_id, turns, used=Used()):
         def work(conn):
             with store.as_user(conn, user_id):
                 store.append_turns(conn, UUID(session_id), turns)
+                # In a savepoint: a stamp that fails (waiting on a row the nightly compaction holds, past the
+                # statement timeout) costs only the stamp, never the turns.
+                try:
+                    with conn.transaction():
+                        store.mark_used(conn, user_id, used.memories)
+                        store.mark_asked(conn, user_id, used.asked)
+                except psycopg.Error as e:
+                    logger.warning("stamping what a turn used failed, its turns are saved: %s", type(e).__name__)
 
         await asyncio.to_thread(self._run, work)
 
@@ -348,12 +360,15 @@ class MemoryProvider:
         self._adults.add(user_id)
 
 
-async def save_turns(memory: Memory, session_id: str, user_id: UUID, records: list[dict], retry_s: float) -> None:
-    """Save a turn's records, for the voice socket and POST /turn alike. A save that fails is tried once more
-    after retry_s, then given up and logged. The reply stands either way: the user already has it."""
+async def save_turns(
+    memory: Memory, session_id: str, user_id: UUID, records: list[dict], retry_s: float, *, used: Used = Used()
+) -> None:
+    """Save a turn's records, for the voice socket and POST /turn alike, with what the turn used. It runs after the
+    reply, so stamping use adds nothing before the first audio. A save that fails is tried once more after retry_s,
+    then given up and logged. The reply stands either way: the user already has it."""
     for attempt in (1, 2):
         try:
-            await memory.append(session_id, user_id, records)
+            await memory.append(session_id, user_id, records, used)
             return
         except Exception as e:
             logger.warning("saving turns failed (attempt %d): %s: %s", attempt, type(e).__name__, e)

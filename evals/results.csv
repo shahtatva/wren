@@ -27,3 +27,7 @@ date,commit,experiment,variant,change,recall_at_5,tokens_per_turn,stale_fact_rat
 2026-12-11T04:37:33Z,6aa4f9a,E1,atomic,baseline before session-end extraction (master fe7a83e; all API outputs cached),1,134.5,0,230.7,983.1
 2026-12-12T03:49:07Z,54ab324,E1,atomic,"atomic arm applies session_end.keep (crisis filter), as live extraction does (all API outputs cached)",1,134.5,0,249.7,999.0
 2026-12-12T04:37:22Z,3a7748d,E1,atomic,rerun after the final review's crisis-pattern fixes (all API outputs cached),1,134.5,0,234.2,989.9
+2026-12-12T17:31:38Z,075a2ec,E1,atomic,baseline before E4 on the compaction branch (all API outputs cached),1,134.5,0,259.8,1018.7
+2026-12-16T16:52:36Z,2bdb021,E4,none,"compaction on gemini-4-hydrogen at SIMILARITY 0.80: merge = merge and supersede after each eval day; nightly = merge plus drops 31 days after the last session (no usage recorded, worst case) (memories after: 134)",1,134.5,0,254.9,1001.3
+2026-12-16T16:52:36Z,2bdb021,E4,merge,"compaction on gemini-4-hydrogen at SIMILARITY 0.80: merge = merge and supersede after each eval day; nightly = merge plus drops 31 days after the last session (no usage recorded, worst case) (memories after: 119)",0.983,143.6,0,229.2,979.6
+2026-12-16T16:52:36Z,2bdb021,E4,nightly,"compaction on gemini-4-hydrogen at SIMILARITY 0.80: merge = merge and supersede after each eval day; nightly = merge plus drops 31 days after the last session (no usage recorded, worst case) (memories after: 95)",0.983,145.5,0,229.3,979.8

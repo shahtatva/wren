@@ -58,6 +58,10 @@ class TurnTiming:
     # writer had saved a turn since. A crisis step-out is never undone, and a closing socket undoes nothing.
     switch: str | None = None
     held_ms: int | None = None  # an opening is held until it's whole: from its first whole sentence to when it's spoken
+    # Not metrics, so record() leaves them out: what the turn's save stamps (types.Used). The memories retrieval put
+    # in the context, and the pipeline row an opening asked about.
+    memory_ids: tuple[str, ...] = ()
+    asked_about: str | None = None
     # For each earlier commit folded into this turn because the owner went on, how long they were quiet
     # first: from their last word's arrival to their voice coming back. It's what the pause gates are tuned from.
     pauses_ms: list[int] = field(default_factory=list)

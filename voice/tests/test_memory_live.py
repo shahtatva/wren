@@ -10,7 +10,8 @@ import pytest
 from app.config import Settings
 from app.conversation import Background, HistoryTurn
 from app.memory import live, store
-from app.memory.live import MemoryOff, MemoryProvider, NoMemory, PostgresMemory, _history
+from app.memory.live import MemoryOff, MemoryProvider, NoMemory, PostgresMemory, _history, save_turns
+from app.memory.types import Used
 
 USER = UUID("6f1c2c1e-3d1a-4a52-9a43-0b7f2a1f9e10")
 NOW = datetime(2026, 10, 16, 23, 0, tzinfo=timezone.utc)
@@ -257,3 +258,42 @@ def test_a_reopen_clears_the_sessions_end_as_the_user(monkeypatch):
 
 def test_no_memory_has_nothing_to_reopen():
     assert asyncio.run(NoMemory("no schema").reopen("any-id", USER)) is None
+
+
+def test_save_turns_passes_what_the_turn_used():
+    from tests.voice_fakes import RecordingMemory
+
+    memory = RecordingMemory()
+    record = {"id": "s:t01", "speaker": "user", "text": "hi"}
+    asyncio.run(save_turns(memory, "s", USER, [record], 0.0, used=Used(("m1",), "p1")))
+    asyncio.run(save_turns(memory, "s", USER, [record], 0.0))
+    assert memory.used == [Used(("m1",), "p1"), Used()]
+
+
+class SavepointConn(LiveConn):
+    """A live connection whose nested transactions are savepoints: an error inside one undoes only that block."""
+
+    def __init__(self):
+        self.savepoints = 0
+
+    @contextlib.contextmanager
+    def transaction(self):
+        self.savepoints += 1
+        yield self
+
+
+def test_a_failed_stamp_never_costs_the_turns_their_save(monkeypatch):
+    # The stamps can wait on a row the nightly compaction holds, past the live statement timeout. The turns still land.
+    conn = SavepointConn()
+    connections(monkeypatch, conn)
+    saved = []
+    monkeypatch.setattr(store, "as_user", lambda c, user_id: contextlib.nullcontext(c))
+    monkeypatch.setattr(store, "append_turns", lambda c, session_id, turns: saved.extend(turns))
+
+    def stuck(*args, **kwargs):
+        raise psycopg.errors.QueryCanceled("canceling statement due to statement timeout")
+
+    monkeypatch.setattr(store, "mark_used", stuck)
+    turn = {"id": "s:t01", "speaker": "user", "text": "hi"}
+    asyncio.run(PostgresMemory(SETTINGS).append("aff96a67-de52-4634-8046-6753f2e54a1c", USER, [turn], Used(("m1",), None)))
+    assert saved == [turn] and conn.savepoints == 1

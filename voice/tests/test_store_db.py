@@ -36,7 +36,9 @@ from app.memory.store import (
     load_profile,
     load_saved_session,
     load_transcript,
+    mark_asked,
     mark_superseded,
+    mark_used,
     pipeline_between,
     previous_session,
     recent_feedback,
@@ -76,8 +78,15 @@ def db():
 
     with connect(load_settings().database_url) as conn:
         with conn.transaction(force_rollback=True):
-            if not schema_ready(conn):
-                for path in sorted((REPO / "supabase" / "migrations").glob("*.sql")):
+            # Every migration the project hasn't recorded yet, so a branch's new migration is tested before it's
+            # pushed. With no schema at all, that's every one of them.
+            applied = set()
+            if schema_ready(conn) and conn.execute("select to_regclass('supabase_migrations.schema_migrations')").fetchone()[0]:
+                applied = {row[0] for row in conn.execute("select version from supabase_migrations.schema_migrations")}
+            elif schema_ready(conn):
+                applied = None  # pushed some other way: the schema is there, and nothing says which migrations made it
+            for path in sorted((REPO / "supabase" / "migrations").glob("*.sql")):
+                if applied is not None and path.name.split("_", 1)[0] not in applied:
                     for statement in split_statements(path.read_text(encoding="utf-8")):
                         conn.execute(statement)
             a, b = uuid4(), uuid4()
@@ -732,3 +741,80 @@ def test_knows_is_saving_only_for_a_recently_ended_unextracted_session(db):
     assert saving(a) is True
     with as_user(conn, a):
         assert load_knows(conn, a).saving is False  # no window given: never saving
+
+
+def _last_used(conn, memory_id):
+    return conn.execute("select last_used_at from public.memories where id = %s", (memory_id,)).fetchone()[0]
+
+
+def test_mark_used_stamps_only_the_users_own_current_memories(db):
+    conn, a, b = db
+    mine, other_mine = _memory(conn, a, _session(conn, a, 8), "mine"), _memory(conn, a, _session(conn, a, 9), "not used")
+    theirs = _memory(conn, b, _session(conn, b, 8), "theirs")
+    with as_user(conn, a):
+        mark_used(conn, a, [str(mine), str(theirs), "not-a-uuid"])
+        mark_used(conn, a, [])  # nothing to stamp: no query
+    assert _last_used(conn, mine) is not None
+    assert _last_used(conn, other_mine) is None and _last_used(conn, theirs) is None
+
+
+def test_postgres_append_saves_turns_and_stamps_used_memories(db):
+    from app.memory.types import Used
+
+    conn, a, _ = db
+    with as_user(conn, a):
+        session_id = start_session(conn, a, "checkin", NOW)
+    used, asked = _memory(conn, a, _session(conn, a, 8), "the consulting club story"), _interview(conn, a, 1)
+    memory = PostgresMemory(None)
+    memory._run = lambda work: work(conn)  # the test's connection and transaction, not a new one
+    turn = {"id": f"{session_id}:t01", "speaker": "user", "text": "hi"}
+    asyncio.run(memory.append(str(session_id), a, [turn], Used((str(used),), str(asked))))
+    with as_user(conn, a):
+        assert [t["id"] for t in load_transcript(conn, session_id)[2]] == [turn["id"]]
+    assert _last_used(conn, used) is not None
+    assert conn.execute("select followup from public.pipeline where id = %s", (asked,)).fetchone()[0] == "asked"
+
+
+def _followup(conn, row_id):
+    return conn.execute("select followup from public.pipeline where id = %s", (row_id,)).fetchone()[0]
+
+
+def test_background_carries_due_follow_ups_outside_the_window(db):
+    conn, a, _ = db
+    due_row, plain_row = _interview(conn, a, 1), _interview(conn, a, 2)  # November 1 and 2: weeks before "now"
+    conn.execute("update public.pipeline set followup = 'due' where id = %s", (due_row,))
+    now = datetime(2026, 11, 21, 18, tzinfo=UTC)
+    with as_user(conn, a):
+        background = load_background(conn, a, "UTC", now, now, Tuning())
+    assert [(row.id, row.followup) for row in background.followups] == [(str(due_row), "due")]
+    assert background.recent == () and background.pipeline == ()  # still only the seven-day window there
+
+
+def test_mark_asked_sets_asked_on_the_users_own_row_only(db):
+    conn, a, b = db
+    mine, theirs = _interview(conn, a, 1), _interview(conn, b, 1)
+    with as_user(conn, a):
+        mark_asked(conn, a, str(mine))
+        mark_asked(conn, a, str(theirs))
+        mark_asked(conn, a, None)  # nothing asked: no query
+    assert _followup(conn, mine) == "asked" and _followup(conn, theirs) is None
+
+
+def test_a_session_still_opens_and_saves_before_the_followup_migration_lands(db):
+    # If master reaches Render before the migration, sessions must still load their background and save turns.
+    from app.memory.types import Used
+
+    conn, a, _ = db
+    row = _interview(conn, a, 1)
+    conn.execute("alter table public.pipeline drop column followup")
+    now = datetime(2026, 11, 2, 18, tzinfo=UTC)
+    with as_user(conn, a):
+        background = load_background(conn, a, "UTC", now, now, Tuning())
+        session_id = start_session(conn, a, "checkin", now)
+    assert [entry.company for entry in background.recent] == ["Sprout Social"] and background.followups == ()
+    memory = PostgresMemory(None)
+    memory._run = lambda work: work(conn)
+    turn = {"id": f"{session_id}:t01", "speaker": "wren", "text": "How did the Sprout screen go?"}
+    asyncio.run(memory.append(str(session_id), a, [turn], Used((), str(row))))
+    with as_user(conn, a):
+        assert [t["id"] for t in load_transcript(conn, session_id)[2]] == [turn["id"]]

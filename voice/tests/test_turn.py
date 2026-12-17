@@ -264,6 +264,16 @@ def test_run_turn_yields_clean_segments_and_records_timing():
     assert timing.context_tokens > 100 and timing.model == "fake-model"
 
 
+def test_retrieved_memory_ids_are_kept_on_the_timing():
+    async def retrieve(text):
+        return Retrieved(HITS, 5.0)
+
+    timing = TurnTiming(turn=3, mode="checkin", input="text")
+    asyncio.run(_collect(run_turn(conversation(), "Sprout moved my screen", retrieve=retrieve, chat=FakeChat(["Noted."]), timing=timing)))
+    assert timing.memory_ids == ("m1", "m2")
+    assert "memory_ids" not in timing.record()  # ids aren't metrics, and turns.jsonl never carries them
+
+
 def test_retrieval_failure_keeps_the_turn_going():
     async def retrieve(text):
         raise RuntimeError("database is down")
@@ -1234,3 +1244,30 @@ def test_an_interviewer_that_fails_its_first_question_starts_simple():
     later = ScriptedChat(["I"], ["I"])  # after an answer, asking to hear it again fits
     out = asyncio.run(_collect(run_turn(in_mock(2), "My answer.", retrieve=_no_memories, chat=later, timing=TurnTiming(5, "mock", "voice"))))
     assert out == ["I lost my train of thought. Could you say that again?"] and out[0].mock == 1
+
+
+def test_an_opening_that_asks_how_it_went_marks_that_row_asked():
+    went = PipelineEntry("Velloway Analytics", "BDR", "recruiter screen", date(2026, 10, 2), time(14, 0), None,
+                         id="p7", followup="due")
+    convo = conversation(turns=0)
+    convo.background = replace(convo.background, followups=(went,))
+    timing = TurnTiming(1, "checkin", "opening")
+    chat = FakeChat(["How did the Velloway screen go?"])
+    asyncio.run(_collect(run_turn(convo, None, retrieve=_no_memories, chat=chat, timing=timing, utcnow=lambda: NOW)))
+    assert timing.asked_about == "p7"
+
+
+def test_an_opening_with_any_other_lead_marks_nothing_asked():
+    timing = TurnTiming(1, "checkin", "opening")
+    opening_out(FakeChat([FITS]), timing)  # coming up: Sprout's screen tomorrow
+    assert timing.asked_about is None
+
+
+def test_a_due_follow_up_is_never_said_to_be_since_the_last_session():
+    # A follow-up can come from before the last session: that's the case the seven-day rule misses.
+    went = PipelineEntry("Velloway Analytics", "BDR", "recruiter screen", date(2026, 10, 2), time(14, 0), None,
+                         id="p7", followup="due")
+    content = opening_prompt(followups=(went,))
+    assert "It hasn't come up since: Velloway Analytics" in content and "Since your last session" not in content
+    since = PipelineEntry("Velloway Analytics", "BDR", "recruiter screen", date(2026, 10, 15), time(14, 0), None)
+    assert "Since your last session, they had this: Velloway Analytics" in opening_prompt(recent=(since,))

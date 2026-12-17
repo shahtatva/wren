@@ -465,7 +465,7 @@ def test_summarize_reports_how_long_openers_were_held():
 
 def test_the_opener_scenes_reach_each_lead():
     by_name = {s.name: s for s in SCENARIOS if s.group == "opener"}
-    leads = {"first": "first", "how-did-it-go": "how_did_it_go", "same-day": "same_day",
+    leads = {"first": "first", "how-did-it-go": "how_did_it_go", "follow-up": "how_did_it_go", "same-day": "same_day",
              "coming-up": "coming_up", "pick-up": "pick_up", "plain": "plain"}
     assert list(by_name) == list(leads)
     now_local = SAMPLE_NOW.astimezone(ZoneInfo(TZ))
@@ -579,3 +579,107 @@ def test_session_flag_refuses_a_bad_id(capsys):
     with pytest.raises(SystemExit):
         extract_sessions.main(["--session", "not-a-uuid"], job=job)
     assert store.writes == []
+
+
+def _compaction_results():
+    from datetime import datetime, timezone
+
+    from app.memory.compact import Merge, Plan, Supersede, UserReport
+    from app.memory.types import MemoryRow
+
+    at = datetime(2026, 10, 1, tzinfo=timezone.utc)
+
+    def row(id, text, kind="story", importance=3):
+        return MemoryRow(id, kind, text, (), importance, (), None, at, at, None)
+
+    a, b = row("0b8d1f4e-0000-4000-8000-00000000000a", "The user cut churn by 12 percent."), row("0b8d1f4e-0000-4000-8000-00000000000b", "The user cut churn by 15 percent.")
+    minor = row("0b8d1f4e-0000-4000-8000-00000000000c", "The user likes oat milk.", "episode", 1)
+    plan = Plan(merges=(Merge((a, b), "The user cut churn by 15 percent."),), supersedes=(Supersede(a, b),), drops=(minor,), groups=2)
+    report = UserReport(groups=2, merges=1, merged=2, supersedes=1, drops=1, followups=1)
+    return [(report, plan), (UserReport(), Plan())]
+
+
+def test_compact_is_a_dry_run_by_default_and_prints_counts_only(capsys, monkeypatch):
+    from app.tools import compact as tool
+
+    monkeypatch.delenv("CI", raising=False)
+    applied = []
+    assert tool.main([], run=lambda apply: applied.append(apply) or _compaction_results()) == 0
+    out = capsys.readouterr().out
+    assert applied == [False]
+    assert "user 1: 2 groups (0 too big), 1 merges (2 memories), 1 supersedes, 1 drops, 1 follow-ups (0 settled), 0 refused, 0 skipped" in out
+    assert "user 2: 0 groups" in out and "dry run: nothing written" in out
+    assert "churn" not in out and "oat milk" not in out and "0b8d1f4e" not in out
+    assert tool.main(["--apply"], run=lambda apply: applied.append(apply) or []) == 0
+    assert applied[-1] is True and "applied" in capsys.readouterr().out
+
+
+def test_compact_show_prints_proposed_text_and_is_refused_under_ci(capsys, monkeypatch):
+    from app.tools import compact as tool
+
+    monkeypatch.delenv("CI", raising=False)
+    assert tool.main(["--show"], run=lambda apply: _compaction_results()) == 0
+    out = capsys.readouterr().out
+    assert "The user cut churn by 12 percent." in out and "The user likes oat milk." in out
+    monkeypatch.setenv("CI", "true")
+    ran = []
+    assert tool.main(["--show"], run=lambda apply: ran.append(apply) or []) == 2
+    assert ran == [] and "CI" in capsys.readouterr().out
+
+
+def test_a_failing_user_is_skipped_and_the_run_exits_1(capsys, monkeypatch):
+    from app.tools import compact as tool
+
+    monkeypatch.delenv("CI", raising=False)
+    results = [RuntimeError("rate limited"), *_compaction_results()]
+    assert tool.main([], run=lambda apply: results) == 1
+    out = capsys.readouterr().out
+    assert "user 1: failed (RuntimeError)" in out and "user 2: 2 groups" in out
+
+
+def test_errors_print_their_type_never_their_message(capsys, monkeypatch):
+    from app.tools import compact as tool
+
+    monkeypatch.delenv("CI", raising=False)
+    assert tool.main([], run=lambda apply: [ValueError("The user cried about Sprout")]) == 1
+    assert tool.main(["--show"], run=lambda apply: [ValueError("The user cried about Sprout")]) == 1
+    out = capsys.readouterr().out
+    assert "ValueError" in out and "cried" not in out
+
+    def broken(apply):
+        raise ConnectionError("password=hunter2 host=db")
+
+    assert tool.main([], run=broken) == 1
+    out = capsys.readouterr().out
+    assert "ConnectionError" in out and "hunter2" not in out
+
+
+def test_compact_show_lists_follow_ups(capsys, monkeypatch):
+    from datetime import datetime, timezone
+
+    from app.memory.compact import FollowUp, Plan, UserReport
+    from app.tools import compact as tool
+
+    monkeypatch.delenv("CI", raising=False)
+    at = datetime(2026, 11, 10, 14, tzinfo=timezone.utc)
+    plan = Plan(due=(FollowUp("p1", "Velloway Analytics", at),), settled=(FollowUp("p2", "Corvid Labs", at),))
+    assert tool.main(["--show"], run=lambda apply: [(UserReport(followups=1, settled=1), plan)]) == 0
+    out = capsys.readouterr().out
+    assert "follow-up: Velloway Analytics (2026-11-10)" in out and "settled: Corvid Labs (2026-11-10)" in out
+
+
+def test_a_run_compacts_only_users_active_in_the_last_week(monkeypatch):
+    import contextlib
+    from datetime import datetime, timedelta, timezone
+
+    from app.memory import store
+    from app.tools import compact as tool
+
+    asked = []
+    monkeypatch.setattr(tool, "load_job_settings", lambda: type("S", (), {"database_url": "db"})())
+    monkeypatch.setattr(store, "connect", lambda url, **kwargs: contextlib.nullcontext("conn"))
+    monkeypatch.setattr(store, "compaction_users", lambda conn, active_since=None, schema="public": asked.append(active_since) or [])
+    before = datetime.now(timezone.utc)
+    assert tool.run_all(False) == []
+    (since,) = asked
+    assert before - timedelta(days=7, seconds=5) <= since <= datetime.now(timezone.utc) - timedelta(days=7)

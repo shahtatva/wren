@@ -51,6 +51,7 @@ from fastapi import WebSocket
 
 from app.conversation import Conversation, reply_runs
 from app.memory.live import NoMemory, adopt, save_turns
+from app.memory.types import Used
 from app.mock import Mock, step_out_reason
 from app.runtime import Runtime
 from app.turn import MUTED_LINE, Spoken, run_turn
@@ -231,8 +232,9 @@ class VoiceSession:
             except Exception:  # the browser went away; the read loop ends the session
                 self._socket_open = False
 
-    def _persist(self, records: list[dict]) -> None:
-        saving = save_turns(self.memory, self.convo.session_id, self.user_id, records, self.rt.tuning.save_retry_s)
+    def _persist(self, records: list[dict], used: Used = Used()) -> None:
+        tuning = self.rt.tuning
+        saving = save_turns(self.memory, self.convo.session_id, self.user_id, records, tuning.save_retry_s, used=used)
         self._spawn(saving, save=True)
 
     async def _retrieve(self, text: str):
@@ -816,7 +818,7 @@ class VoiceSession:
                 wren["metrics"] = reply.timing.record()
             records.append(wren)
         if records:
-            self._persist(records)
+            self._persist(records, Used(reply.timing.memory_ids, reply.timing.asked_about))
 
     # --- the browser ---
 

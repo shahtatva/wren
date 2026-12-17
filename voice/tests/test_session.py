@@ -16,7 +16,7 @@ from starlette.websockets import WebSocketDisconnect
 from app.conversation import Background
 from app.main import app
 from app.memory.live import MemoryProvider, NoMemory
-from app.memory.types import Profile
+from app.memory.types import Profile, SearchHit, Used
 from app.voice import clock
 from app.voice.events import SpeechStarted, Transcript
 from app.voice.protocol import USER_TEXT_MAX, Hello
@@ -30,6 +30,7 @@ from tests.voice_fakes import (
     FakeStt,
     FakeTts,
     FlakyMemory,
+    RecallingMemory,
     RecordingMemory,
     USER,
     SavingMemory,
@@ -2066,9 +2067,9 @@ class SlowSavingMemory(RecordingMemory):
         super().__init__()
         self.reopened = []
 
-    async def append(self, session_id, user_id, turns):
+    async def append(self, session_id, user_id, turns, used=Used()):
         await asyncio.sleep(0.3)
-        await super().append(session_id, user_id, turns)
+        await super().append(session_id, user_id, turns, used)
 
     async def reopen(self, session_id, user_id):
         self.reopened.append((session_id, user_id))
@@ -2153,3 +2154,17 @@ def test_a_socket_that_lets_go_while_another_is_attached_doesnt_end_the_session(
         assert memory.closed == []
     _wait_for(lambda: convo.sockets == 0, seconds=3)
     assert memory.closed == [session_id]
+
+
+def test_a_saved_voice_turn_carries_its_memory_ids():
+    hits = [SearchHit("m1", "story", "The consulting club story", ("s1:t04",), 0.04),
+            SearchHit("m2", "feedback", "Rambles past two minutes", ("s2:t09",), 0.03)]
+    memory = RecallingMemory(hits)
+    runtime = make_runtime(FakeChat([OPENING, ["Noted."]]), memory=memory, stt=None)
+    with voice_session(runtime) as (ws, wire, ready):
+        play(ws, wire, turn=1)
+        ws.send_json({"type": "user_text", "text": "Sprout moved my screen"})
+        play(ws, wire, turn=2)
+        _wait_for(lambda: len(memory.used) >= 2, seconds=3)
+    assert memory.used[0] == Used()  # the opening retrieves nothing
+    assert memory.used[1] == Used(("m1", "m2"), None)

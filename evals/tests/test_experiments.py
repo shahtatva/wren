@@ -130,3 +130,78 @@ def test_the_atomic_arm_applies_the_live_crisis_filter_after_the_cache(monkeypat
         "flash-model", extraction.prompt_text(), experiments.TIMEZONE, experiments._session_fingerprint(session), "[]",
     )
     assert asked == [("extract", expected)]  # the cache key is the raw extract() call's, unchanged
+
+
+def test_e4_runs_three_arms_and_only_nightly_drops_after_a_month(monkeypatch):
+    from datetime import datetime, timezone
+
+    from evals import experiments
+
+    assert [name for name, _ in variants("E4")] == ["none", "merge", "nightly"]
+    calls = []
+    monkeypatch.setattr(experiments, "compact_user", lambda conn, user_id, **kwargs: calls.append((user_id, kwargs)))
+    services = replace(Fakes([]).services(), compact_judge=lambda prompt: None)
+    night = datetime(2026, 10, 2, 8, tzinfo=timezone.utc)
+
+    assert experiments.nightly_compaction("none", "conn", services, "evals") is None
+    experiments.final_night("atomic", "none", "conn", services, "evals", EVALSET)
+    experiments.final_night("atomic", "merge", "conn", services, "evals", EVALSET)
+    assert calls == []
+
+    for arm in ("merge", "nightly"):
+        experiments.nightly_compaction(arm, "conn", services, "evals")("u1", night)
+    assert [(c[0], c[1]["now"], c[1]["drops"], c[1]["followups"], c[1]["apply"], c[1]["tracked_since"], c[1]["schema"])
+            for c in calls] == [("u1", night, False, False, True, None, "evals")] * 2
+
+    calls.clear()
+    experiments.final_night("atomic", "nightly", "conn", services, "evals", EVALSET)
+    (user_id, kwargs), = calls  # one persona in the fixture: ana, last session October 5
+    assert user_id == user_id_for("atomic", "ana", "nightly")
+    assert kwargs["now"] == datetime(2026, 11, 5, 8, tzinfo=timezone.utc) and kwargs["drops"] is True
+    assert kwargs["followups"] is False and kwargs["judge"] is services.compact_judge
+
+
+def test_e4_change_text_carries_the_memory_count():
+    from evals import experiments
+
+    from evals.score import ProbeOutcome
+
+    outcome = [ProbeOutcome("p1", True, None, 30, 120.0)]
+    results = {"none": outcome, "merge": outcome}
+    rows = experiments.result_rows("E4", results, "compaction", "abc1234", "2026-12-12T00:00:00Z", {"none": 120, "merge": 97})
+    assert [row["change"] for row in rows] == ["compaction (memories after: 120)", "compaction (memories after: 97)"]
+    assert rows[0]["recall_at_5"] == 1.0
+    rows = experiments.result_rows("E1", {"atomic": outcome}, "plain", "abc1234", "2026-12-12T00:00:00Z", {})
+    assert rows[0]["change"] == "plain" and rows[0]["variant"] == "atomic"
+
+
+def test_e4_probes_search_their_arms_own_user():
+    fakes = Fakes([])
+    probe_outcome(EVALSET, MOVED_PROBE, replace(BASE, compaction="nightly"), fakes.services(), fakes.search)
+    assert fakes.searched[0][0] == user_id_for("atomic", "ana", "nightly")
+
+
+def test_the_e4_judge_is_cached_by_model_and_prompt(monkeypatch):
+    from app.config import Settings
+    from app.memory.compact import Judgement
+    from evals import experiments
+
+    asked = []
+    monkeypatch.setattr(experiments, "cached_json", lambda namespace, key, compute: asked.append((namespace, key)) or {"groups": []})
+    settings = Settings("k", "flash-model", "embed", "groq", "rewrite", "db", "url", "secret")
+    assert experiments.live_services(settings).compact_judge("the prompt") == Judgement(groups=[])
+    assert asked == [("compact", experiments.cache_key("flash-model", "the prompt"))]
+
+
+def test_the_compaction_prompt_borrows_nothing_from_the_eval_set():
+    # Its examples must not mirror the answers E4 is scored on: no three-word run of any fact, and none of their numbers.
+    import re
+
+    from app.memory.compact import PROMPT_FILE
+    from evals.evalset import load_eval_set, shared_run
+
+    prompt = PROMPT_FILE.read_text(encoding="utf-8")
+    facts = [fact for persona in load_eval_set().personas.values() for fact in persona.facts.values()]
+    assert [(f.id, run) for f in facts if (run := shared_run(prompt, f.text, 3))] == []
+    numbers = {n for f in facts for n in re.findall(r"\d+", f.text) if len(n) > 1}
+    assert set(re.findall(r"\d+", prompt)) & numbers <= {"300"}  # the length limit, not an example

@@ -9,10 +9,11 @@ keeps its own copy of these tables in a separate schema (evals/schema.py).
 """
 
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 import psycopg
@@ -20,9 +21,12 @@ from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from app.memory.types import (
-    ExtractedMemory, FeedbackNote, InterviewFields, KnownInterview, KnownMemory, Knows, PipelineEntry, PipelineItem, Profile,
-    SearchHit, Session, Source,
+    ExtractedMemory, FeedbackNote, InterviewFields, KnownInterview, KnownMemory, Knows, MemoryRow, PipelineEntry, PipelineItem,
+    Profile, SearchHit, Session, Source,
 )
+
+if TYPE_CHECKING:
+    from app.memory.compact import Plan
 
 # hybrid_search() ranking parameters a caller may set, and their SQL types.
 RANKING_PARAMS = {
@@ -219,6 +223,23 @@ def append_turns(conn: psycopg.Connection, session_id: UUID, turns: list[dict], 
     conn.execute(query, (Jsonb(turns), session_id))
 
 
+def mark_used(conn: psycopg.Connection, user_id: UUID, memory_ids: Sequence[str], *, schema: str = "public") -> None:
+    """Stamp last_used_at on the user's memories that a reply had in its context. Ids that aren't uuids are
+    skipped, and with none there's no query."""
+    ids = []
+    for memory_id in memory_ids:
+        try:
+            ids.append(UUID(memory_id))
+        except ValueError:
+            continue
+    if not ids:
+        return
+    query = sql.SQL("update {} set last_used_at = now() where user_id = %s and id = any(%s::uuid[])").format(
+        sql.Identifier(schema, "memories")
+    )
+    conn.execute(query, (user_id, ids))
+
+
 def end_session(conn: psycopg.Connection, session_id: UUID, ended_at: datetime, *, schema: str = "public") -> None:
     query = sql.SQL("update {} set ended_at = %s where id = %s").format(sql.Identifier(schema, "sessions"))
     conn.execute(query, (ended_at, session_id))
@@ -296,15 +317,33 @@ def load_profile(conn: psycopg.Connection, user_id: UUID, *, schema: str = "publ
 
 
 def pipeline_between(
-    conn: psycopg.Connection, user_id: UUID, start: date, end: date, *, schema: str = "public"
+    conn: psycopg.Connection, user_id: UUID, start: date, end: date, *, due: bool = False, schema: str = "public"
 ) -> list[PipelineEntry]:
-    """Current pipeline rows with a date from start to end, inclusive. Superseded rows are history."""
+    """Current pipeline rows with a date from start to end, inclusive, and with due, also every current row marked
+    as a follow-up (followup = 'due'), whatever its date. Superseded rows are history. followup is read through
+    to_jsonb, so a database without that column yet (code deployed before its migration) reads it as null instead
+    of failing every session start."""
     query = sql.SQL(
-        "select company, role, stage, next_date, next_time, notes from {} "
-        "where user_id = %s and superseded_by is null and next_date between %s and %s "
+        "select company, role, stage, next_date, next_time, notes, id::text, to_jsonb(p) ->> 'followup' from {} p "
+        "where user_id = %s and superseded_by is null"
+        " and (next_date between %s and %s or (%s and to_jsonb(p) ->> 'followup' = 'due')) "
         "order by next_date, next_time nulls last, company"
     ).format(sql.Identifier(schema, "pipeline"))
-    return [PipelineEntry(*row) for row in conn.execute(query, (user_id, start, end)).fetchall()]
+    return [PipelineEntry(*row) for row in conn.execute(query, (user_id, start, end, due)).fetchall()]
+
+
+def mark_asked(conn: psycopg.Connection, user_id: UUID, pipeline_id: str | None, *, schema: str = "public") -> None:
+    """The opener led with this row: it's never a follow-up again. None, or an id that isn't a uuid, does nothing."""
+    try:
+        row_id = UUID(pipeline_id) if pipeline_id else None
+    except ValueError:
+        row_id = None
+    if row_id is None:
+        return
+    query = sql.SQL("update {} set followup = 'asked' where id = %s and user_id = %s").format(
+        sql.Identifier(schema, "pipeline")
+    )
+    conn.execute(query, (row_id, user_id))
 
 
 # The profile fields the owner can change on the "What Wren knows" page. The time zone is set at the age step.
@@ -372,10 +411,11 @@ def update_memory_text(
     conn: psycopg.Connection, user_id: UUID, memory_id: UUID, text: str, embedding: list[float], *, schema: str = "public"
 ) -> KnownMemory | None:
     """Give a current memory the owner's text and its embedding. Kind, entities and importance stay, and
-    tsv follows the text. None when the user has no such current memory."""
+    tsv follows the text. An edit counts as a use (last_used_at), so compaction never drops a memory the owner fixed
+    by hand. None when the user has no such current memory."""
     query = sql.SQL(
         "with updated as ("
-        " update {memories} set text = %s, embedding = %s::extensions.vector"
+        " update {memories} set text = %s, embedding = %s::extensions.vector, last_used_at = now()"
         " where id = %s and user_id = %s and superseded_by is null"
         " returning id, kind, text, source_session, created_at"
         ") select u.id, u.kind, u.text, s.mode, coalesce(s.started_at, u.created_at) from updated u"
@@ -604,3 +644,191 @@ def reopen_session(conn: psycopg.Connection, session_id: UUID, *, schema: str = 
     version, so an extraction that read the session before the resume can't land (write_extraction)."""
     query = sql.SQL("update {} set ended_at = null where id = %s").format(sql.Identifier(schema, "sessions"))
     conn.execute(query, (session_id,))
+
+
+# --- Compaction (app/memory/compact.py). The job reads as the owner, filtering by user, and writes inside as_user(). ---
+
+
+def compaction_users(
+    conn: psycopg.Connection, *, active_since: datetime | None = None, schema: str = "public"
+) -> list[UUID]:
+    """Users with at least one current memory or current pipeline row (follow-ups come from the pipeline), in id order.
+    With active_since, only those with a session started since then where they said something: compaction isn't
+    spent on people who stopped using Wren."""
+    query = sql.SQL(
+        "select user_id from (select user_id from {memories} where superseded_by is null"
+        " union select user_id from {pipeline} where superseded_by is null) u"
+        " where %(since)s::timestamptz is null or exists ("
+        "  select 1 from {sessions} s where s.user_id = u.user_id and s.started_at >= %(since)s"
+        "  and s.transcript @> '[{{\"speaker\": \"user\"}}]'::jsonb"
+        " )"
+        " order by user_id"
+    ).format(
+        memories=sql.Identifier(schema, "memories"), pipeline=sql.Identifier(schema, "pipeline"),
+        sessions=sql.Identifier(schema, "sessions"),
+    )
+    return [row[0] for row in conn.execute(query, {"since": active_since}).fetchall()]
+
+
+def compaction_memories(conn: psycopg.Connection, user_id: UUID, kinds: Sequence[str], *, schema: str = "public") -> list[MemoryRow]:
+    """The user's current memories of these kinds, oldest said first. said_at is the session's start, or when the
+    memory was saved if that session is gone. replaced says older versions lead to it (it's never dropped)."""
+    query = sql.SQL(
+        "select m.id::text, m.kind, m.text, m.entities, m.importance, m.source_turns, m.source_session::text,"
+        " coalesce(s.started_at, m.created_at) as said_at, m.created_at, m.last_used_at,"
+        " exists (select 1 from {memories} o where o.superseded_by = m.id) as replaced"
+        " from {memories} m left join {sessions} s on s.id = m.source_session"
+        " where m.user_id = %s and m.superseded_by is null and m.kind = any(%s)"
+        " order by said_at, m.created_at, m.id"
+    ).format(memories=sql.Identifier(schema, "memories"), sessions=sql.Identifier(schema, "sessions"))
+    return [
+        MemoryRow(id, kind, text, tuple(entities), importance, tuple(turns), session, said, created, used, replaced)
+        for id, kind, text, entities, importance, turns, session, said, created, used, replaced
+        in conn.execute(query, (user_id, list(kinds))).fetchall()
+    ]
+
+
+def similar_pairs(
+    conn: psycopg.Connection, user_id: UUID, threshold: float, kinds: Sequence[str], *, schema: str = "public"
+) -> list[tuple[str, str]]:
+    """Pairs of the user's current memories of one kind whose embeddings' cosine similarity is at least threshold,
+    each as (smaller id, larger id), in id order."""
+    query = sql.SQL(
+        "select a.id::text, b.id::text from {m} a join {m} b on b.user_id = a.user_id and b.kind = a.kind and a.id < b.id"
+        " where a.user_id = %s and a.superseded_by is null and b.superseded_by is null and a.kind = any(%s)"
+        " and 1 - (a.embedding operator(extensions.<=>) b.embedding) >= %s"
+        " order by a.id, b.id"
+    ).format(m=sql.Identifier(schema, "memories"))
+    return [(a, b) for a, b in conn.execute(query, (user_id, list(kinds), threshold)).fetchall()]
+
+
+def followup_candidates(
+    conn: psycopg.Connection, user_id: UUID, now: datetime, within: timedelta, *, schema: str = "public"
+) -> list[tuple[str, str, datetime, datetime, str | None, datetime | None]]:
+    """Current pipeline rows whose event has passed: unmarked ones within `within` of now, and every one marked due.
+    Each comes as (id, company, at, since, followup, reported_at). at is when the event happened, its date and time
+    in the profile's zone (UTC with no profile), and one with no time counts as the end of its day, as the opener
+    counts it. since is when talk about it counts as news: the event's time, or the start of its day when it has no
+    time (a take-home handed in that evening). reported_at is when the session the row came from started."""
+    query = sql.SQL(
+        "with zone as (select coalesce((select timezone from {profiles} where user_id = %(user)s), 'UTC') as name),"
+        " events as ("
+        "  select p.id, p.company, p.followup,"
+        "   (select s.started_at from {sessions} s where s.id = p.source_session) as reported_at,"
+        "   (p.next_date + coalesce(p.next_time, time '00:00')"
+        "    + case when p.next_time is null then interval '1 day' else interval '0' end) at time zone zone.name as at,"
+        "   (p.next_date + coalesce(p.next_time, time '00:00')) at time zone zone.name as since"
+        "  from {pipeline} p cross join zone"
+        "  where p.user_id = %(user)s and p.superseded_by is null and p.next_date is not null"
+        "   and (p.followup is null or p.followup = 'due')"
+        " )"
+        " select id::text, company, at, since, followup, reported_at from events"
+        " where at <= %(now)s and (followup = 'due' or at >= %(now)s - %(within)s)"
+        " order by at, id"
+    ).format(
+        profiles=sql.Identifier(schema, "profiles"), pipeline=sql.Identifier(schema, "pipeline"),
+        sessions=sql.Identifier(schema, "sessions"),
+    )
+    return [tuple(row) for row in conn.execute(query, {"user": user_id, "now": now, "within": within}).fetchall()]
+
+
+def mentions_after(
+    conn: psycopg.Connection, user_id: UUID, after: datetime, *, schema: str = "public"
+) -> list[tuple[datetime, tuple[str, ...]]]:
+    """When each current memory with entities was said, and its entities, for sessions that started after `after`."""
+    query = sql.SQL(
+        "select s.started_at, m.entities from {memories} m join {sessions} s on s.id = m.source_session"
+        " where m.user_id = %s and m.superseded_by is null and s.started_at > %s and cardinality(m.entities) > 0"
+    ).format(memories=sql.Identifier(schema, "memories"), sessions=sql.Identifier(schema, "sessions"))
+    return [(started, tuple(entities)) for started, entities in conn.execute(query, (user_id, after)).fetchall()]
+
+
+def unextracted_after(conn: psycopg.Connection, user_id: UUID, after: datetime, *, schema: str = "public") -> list[datetime]:
+    """When each of the user's sessions with a user turn that isn't extracted yet started, for those after `after`.
+    Until extraction has read them, nobody knows what was said there."""
+    query = sql.SQL(
+        "select started_at from {} where user_id = %s and extracted_at is null and started_at > %s"
+        " and transcript @> '[{{\"speaker\": \"user\"}}]'::jsonb"
+    ).format(sql.Identifier(schema, "sessions"))
+    return [row[0] for row in conn.execute(query, (user_id, after)).fetchall()]
+
+
+@dataclass(frozen=True)
+class ApplyCounts:
+    merges: int = 0
+    merged: int = 0  # memories merged away
+    supersedes: int = 0
+    drops: int = 0
+    followups: int = 0
+    settled: int = 0  # follow-ups marked due earlier and talked about since: marked asked
+    skipped: int = 0  # actions whose memories changed after the plan was made: deleted, edited or superseded
+
+
+def apply_compaction(
+    conn: psycopg.Connection, user_id: UUID, plan: "Plan", merged_embeddings: Sequence[list[float]], followups: Sequence[str],
+    *, settled: Sequence[str] = (), schema: str = "public",
+) -> ApplyCounts:
+    """Write a compaction plan, all in one transaction. Run inside as_user() on the live database, so RLS applies.
+
+    Each action first locks its memories, and is skipped unless every one still exists, is current and has the text
+    the plan read: the owner may have deleted or edited it on What Wren knows, or extraction may have raced it. A
+    merge inserts the merged memory and supersedes its members. A drop deletes the memory and every older version
+    that leads to it, as What Wren knows does, so none of them turns current again. Follow-ups are marked due only
+    where they're still unmarked and current, and settled ones (talked about since) go from due to asked. With
+    neither, the pipeline isn't touched."""
+    memories = sql.Identifier(schema, "memories")
+    lock = sql.SQL(
+        "select id::text, text from {} where user_id = %s and id = any(%s::uuid[]) and superseded_by is null for update"
+    ).format(memories)
+
+    def unchanged(rows) -> bool:
+        found = dict(conn.execute(lock, (user_id, [r.id for r in rows])).fetchall())
+        return found == {r.id: r.text for r in rows}
+
+    insert = sql.SQL(
+        "insert into {} (user_id, kind, text, entities, importance, source_session, source_turns, embedding, last_used_at)"
+        " values (%s, %s, %s, %s, %s, %s, %s, %s, %s) returning id"
+    ).format(memories)
+    supersede = sql.SQL("update {} set superseded_by = %s where id = any(%s::uuid[]) and user_id = %s").format(memories)
+    merges = merged = supersedes = drops = skipped = 0
+    with conn.transaction():
+        for merge, embedding in zip(plan.merges, merged_embeddings, strict=True):
+            if not unchanged(merge.members):
+                skipped += 1
+                continue
+            new_id = conn.execute(insert, (
+                user_id, merge.kind, merge.text, list(merge.entities), merge.importance, merge.source_session,
+                list(merge.source_turns), to_pgvector(embedding), merge.last_used_at,
+            )).fetchone()[0]
+            conn.execute(supersede, (new_id, [m.id for m in merge.members], user_id))
+            merges, merged = merges + 1, merged + len(merge.members)
+        for old, new in plan.supersedes:
+            if not unchanged([old, new]):
+                skipped += 1
+                continue
+            conn.execute(supersede, (UUID(new.id), [old.id], user_id))
+            supersedes += 1
+        unused = sql.SQL(
+            "select last_used_at is null and not exists (select 1 from {m} o where o.superseded_by = {m}.id)"
+            " from {m} where id = %s"
+        ).format(m=memories)
+        for memory in plan.drops:
+            if not unchanged([memory]) or not conn.execute(unused, (memory.id,)).fetchone()[0]:
+                skipped += 1
+                continue
+            _delete_current(conn, "memories", user_id, UUID(memory.id), schema)
+            drops += 1
+        marked = cleared = 0
+        pipeline = sql.Identifier(schema, "pipeline")
+        if followups:
+            mark = sql.SQL(
+                "update {} set followup = 'due' where user_id = %s and id = any(%s::uuid[])"
+                " and followup is null and superseded_by is null"
+            ).format(pipeline)
+            marked = conn.execute(mark, (user_id, list(followups))).rowcount
+        if settled:
+            settle = sql.SQL(
+                "update {} set followup = 'asked' where user_id = %s and id = any(%s::uuid[]) and followup = 'due'"
+            ).format(pipeline)
+            cleared = conn.execute(settle, (user_id, list(settled))).rowcount
+    return ApplyCounts(merges, merged, supersedes, drops, marked, cleared, skipped)

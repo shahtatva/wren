@@ -70,6 +70,8 @@ class PipelineEntry:
     next_date: date | None
     next_time: time | None
     notes: str | None
+    id: str | None = None  # the row's id, so the opener can mark the one it asked about
+    followup: str | None = None  # None, "due" (compaction found it passed, untalked of) or "asked" (the opener did)
 
 
 @dataclass(frozen=True)
@@ -79,6 +81,33 @@ class FeedbackNote:
 
     text: str
     at: datetime
+
+
+@dataclass(frozen=True)
+class MemoryRow:
+    """A current memory, as compaction reads it. said_at is when its session started, or when it was saved if that
+    session is gone. last_used_at is the last time a reply had it in its context (types.Used)."""
+
+    id: str
+    kind: str
+    text: str
+    entities: tuple[str, ...]
+    importance: int
+    source_turns: tuple[str, ...]
+    source_session: str | None
+    said_at: datetime
+    created_at: datetime
+    last_used_at: datetime | None
+    replaced: bool = False  # older versions lead to it through superseded_by: a merge, or a superseded fact
+
+
+@dataclass(frozen=True)
+class Used:
+    """What a saved turn used: the memories retrieval put in its context, and the pipeline row its opener asked
+    about. Saving the turn stamps them (last_used_at, and followup = 'asked'), so compaction can tell what's unused."""
+
+    memories: tuple[str, ...] = ()
+    asked: str | None = None
 
 
 @dataclass(frozen=True)

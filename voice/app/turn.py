@@ -270,7 +270,12 @@ def _opening_lines(lead: Lead, today: date) -> list[str]:
             "- Introduce yourself by name and say plainly that you're an AI, in a few words. Then ask one question"
             " about their search."
         ),
-        "how_did_it_go": f"- Since your last session, they had this: {entry} Open by asking how it went.",
+        "how_did_it_go": (
+            # A follow-up compaction marked can be from before the last session: it just never came up.
+            f"- They had this. It hasn't come up since: {entry} Open by asking how it went."
+            if lead.event is not None and lead.event.followup == "due"
+            else f"- Since your last session, they had this: {entry} Open by asking how it went."
+        ),
         "same_day": f"- What you worked on earlier today: {summary} Open by offering to keep going on it.",
         "coming_up": (
             f"- Coming up soonest: {entry} Use two short sentences. First name it and its day, but not the time."
@@ -650,6 +655,8 @@ async def _wren(
     if user_text is None:  # the opening acts on no cue, and is held until it's whole to check it
         lead, today = _opening_lead(convo, now, tuning), now.astimezone(ZoneInfo(convo.tz)).date()
         cues, fallback = None, fixed_line(lead, today)
+        if lead.kind == "how_did_it_go" and lead.event is not None:
+            timing.asked_about = lead.event.id  # its save marks the row asked, so it's never asked about again
         fits = _fits_first_opening if lead.kind == "first" else _fits_opening
     elif step_out is not None:  # nor does the reply that just stepped out: a [mock] there is dropped
         cues, fallback = None, (CRISIS_FALLBACK if step_out == "crisis" else RETRY_LINE)
@@ -696,6 +703,7 @@ async def _retrieve_memories(
         timing.retrieval_fallback = f"error:{type(e).__name__}"
     timing.retrieval_end = clock.now()
     timing.memories = len(hits)
+    timing.memory_ids = tuple(hit.id for hit in hits)
     return hits
 
 

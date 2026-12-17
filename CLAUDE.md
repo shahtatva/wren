@@ -44,7 +44,7 @@ Browser mic → WebSocket → Deepgram Nova-3 streaming speech-to-text → `/tur
   2. `hybrid_search()` runs vector and full-text search for each question.
   3. Results are merged with reciprocal rank fusion, then boosted by recency and importance.
   4. Budget: under 300 ms.
-- **Compaction (nightly):** merge near-duplicates, let newer facts supersede older ones, turn past interview dates into "how did it go?" prompts, and drop low-value entries.
+- **Compaction (twice a week, active users):** merge near-duplicates, let newer facts supersede older ones, turn past interview dates into "how did it go?" prompts, and drop low-value entries.
 
 ## Rules
 
@@ -102,6 +102,10 @@ Voice server (FastAPI, run from `voice/`):
 - Time-to-first-audio report from `voice/logs/turns.jsonl`: `python -m app.tools.ttfa_report`
 - Check that no key reached the browser, after `npm run build`: `python -m app.tools.leak_check`
 - Audition Wren's voice: `python -m app.tools.voices`
+- Memory compaction: `python -m app.tools.compact` does a dry run. It asks Gemini what it would merge, writes nothing, and prints counts per user. `--show` also prints each proposed change with its memory text (refused where `CI` is set), and `--apply` writes the changes.
+  - It runs twice a week (Monday and Thursday nights) as `.github/workflows/compaction.yml`, only for users with a session in the last seven days, using the repo secrets `DATABASE_URL` and `GEMINI_API_KEY`.
+  - A scheduled run stays a dry run until the repo variable `COMPACTION_APPLY` is `1`.
+  - The repo is public, so its logs are counts only.
 - Hear Wren's replies to scripted turns, after any change to a prompt that makes Wren speak: `python -m app.tools.samples --group checkin --runs 3`. After a change to the opener, run `--group opener`. It uses the real chat model and Groq's free tier, and flags replies that are long, ask two questions, or read badly aloud.
 
 Evals (run from the repo root, with `voice/.venv` active):

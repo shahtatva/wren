@@ -13,7 +13,7 @@ hybrid_search()'s user filter keeps them apart.
 
 import uuid
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from uuid import UUID
 
 import psycopg
@@ -45,8 +45,15 @@ def to_app_session(transcript: Transcript) -> Session:
     )
 
 
-def user_id_for(storage: str, persona_id: str) -> UUID:
-    return uuid.uuid5(_NAMESPACE, f"{storage}:{persona_id}")
+def user_id_for(storage: str, persona_id: str, compaction: str = "none") -> UUID:
+    """One user per (storage, compaction arm, persona). Without compaction the id is the one E1-E3 always used."""
+    arm = storage if compaction == "none" else f"{storage}+{compaction}"
+    return uuid.uuid5(_NAMESPACE, f"{arm}:{persona_id}")
+
+
+def night_after(day: str) -> datetime:
+    """When a nightly job runs after an eval date: 08:00 UTC the next day (sessions are at 18:00 UTC)."""
+    return datetime.fromisoformat(f"{day}T08:00:00+00:00") + timedelta(days=1)
 
 
 def _line(turn: Turn) -> str:
@@ -106,17 +113,21 @@ def advance_pipeline(
 
 
 def ingest(
-    conn: psycopg.Connection, evalset: EvalSet, storage: str, extract: Extract, embed: Embed, schema: str = SCHEMA
+    conn: psycopg.Connection, evalset: EvalSet, storage: str, extract: Extract, embed: Embed, schema: str = SCHEMA,
+    *, compaction: str = "none", after_day: Callable[[UUID, datetime], None] | None = None,
 ) -> int:
-    """Load every persona's sessions in date order with one storage strategy. Returns the item count."""
+    """Load every persona's sessions in date order with one storage strategy, under the compaction arm's user ids.
+    after_day (E4's nightly compaction) runs after a persona's last session on each date. Returns the item count."""
     if storage not in STORAGE:
         raise ValueError(f"unknown storage {storage}")
     count = 0
     for persona_id in sorted(evalset.personas):
-        user_id = user_id_for(storage, persona_id)
+        user_id = user_id_for(storage, persona_id, compaction)
         pipeline: list[tuple[PipelineItem, UUID]] = []
         transcripts = sorted((t for t in evalset.transcripts.values() if t.persona == persona_id), key=lambda t: (t.date, t.id))
-        for transcript in transcripts:
+        for i, transcript in enumerate(transcripts):
+            if after_day is not None and i > 0 and transcripts[i - 1].date != transcript.date:
+                after_day(user_id, night_after(transcripts[i - 1].date))
             session = to_app_session(transcript)
             session_db_id = insert_session(conn, user_id, session, schema=schema)
             updates: list[PipelineItem] = []
@@ -136,4 +147,6 @@ def ingest(
                 pipeline, superseded = advance_pipeline(pipeline, list(zip(updates, ids[-len(updates):])))
                 for old_id, new_id in superseded:
                     mark_superseded(conn, old_id, new_id, schema=schema)
+        if after_day is not None and transcripts:
+            after_day(user_id, night_after(transcripts[-1].date))
     return count
