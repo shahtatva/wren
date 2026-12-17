@@ -1,6 +1,6 @@
 import pytest
 
-from app.voice.bargein import is_echo, is_interruption, words
+from app.voice.bargein import is_echo, is_interruption, said_by_wren, words
 
 WREN = "You lost me around the second project. Lead with the result. Want to try it again?"
 
@@ -43,3 +43,11 @@ def test_is_echo_only_when_every_word_was_wrens():
     assert not is_echo("Yes.", WREN)  # an answer, even a short one
     assert not is_echo("the second one", WREN)
     assert not is_echo("", WREN)
+
+
+def test_said_by_wren_needs_wrens_words_in_wrens_order():
+    reply = "I want to hear how it went first. That's a hill to die on."
+    assert said_by_wren("how it went first", reply)
+    assert said_by_wren("How it went, first.", reply)  # case and punctuation don't count
+    assert not said_by_wren("I want to die", reply)  # every word is Wren's, but not in its order
+    assert not said_by_wren("", reply)

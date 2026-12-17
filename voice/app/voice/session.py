@@ -8,7 +8,9 @@ A session is in one of four states:
 - paused: the browser heard the user over Wren and paused playback
 
 Barge-in pauses fast in the browser and is confirmed here with real words. Echo of
-Wren's own words and backchannels resume playback instead. Speech while thinking
+Wren's own words and backchannels resume playback instead. A crisis comes first: it
+gets through the echo tail, the backchannel filter and the need for the page's pause,
+unless it's Wren's own words heard back in Wren's order (_user_crisis). Speech while thinking
 cancels the reply and merges into the user's turn. Wren's turns keep only the words the
 user heard, so the next context shows where Wren was cut off.
 
@@ -56,7 +58,7 @@ from app.mock import Mock, step_out_reason
 from app.runtime import Runtime
 from app.turn import MUTED_LINE, Spoken, run_turn
 from app.voice import clock
-from app.voice.bargein import is_echo, is_interruption, real_words
+from app.voice.bargein import is_echo, is_interruption, real_words, said_by_wren
 from app.voice.controls import wants_mute
 from app.voice.endpoint import Commit, EndOfTurn, sounds_unfinished
 from app.voice.events import SpeechStarted, SttEvent, Transcript, UtteranceEnd
@@ -86,6 +88,12 @@ SESSION_OVER = "That's our time for this session. Start a new one whenever you'r
 # A typed message over the cap. The page keeps what was typed (web/lib/voice/client.ts NOTICES.tooLong says the same).
 TOO_LONG = f"That's more than I can take in one message. Trim it to {USER_TEXT_MAX:,} characters and send it again."
 SESSION_OVER_CLOSE = 4410  # the session cap's close code: the page doesn't reconnect after it
+
+
+def _user_crisis(text: str, wren_recent: str) -> bool:
+    """The owner's crisis, which no filter may drop: the crisis pattern matches, and it isn't Wren's own words
+    heard back in Wren's order. A reply that says "suicide" mustn't cut itself off when the mic picks it up."""
+    return step_out_reason(text) == "crisis" and not said_by_wren(text, wren_recent)
 
 
 @dataclass
@@ -499,20 +507,22 @@ class VoiceSession:
         text = event.text.strip()
         reply = self.reply
         if text and self.state in ("listening", "thinking") and now < self._recent_wren_until:
-            if is_echo(text, self._recent_wren):
+            if is_echo(text, self._recent_wren) and not _user_crisis(text, self._recent_wren):
                 return  # Nova-3 catching up on the tail of Wren's last reply
         if text:
             self._last_speech = now
             if reply is not None and self.state in ("speaking", "paused"):
+                # A crisis comes first, before the filters below: Wren's own words in Wren's order are dropped,
+                # even a crisis, and anything else that is a crisis gets through (CLAUDE.md, Wren's boundaries).
+                crisis = _user_crisis(text, reply.full_text())
                 # Asking Wren to stop listening counts like a crisis line: it needs no page pause, and one word
                 # ("Mute.") is enough. Wren's own words about muting, heard back from the speakers, aren't it.
                 control = wants_mute(text) and not is_echo(text, reply.full_text())
-                if not control and not is_interruption(text, reply.full_text()):
+                if not crisis and not control and not is_interruption(text, reply.full_text()):
                     return  # echo of Wren, or a backchannel: never part of the user's turn
-                if self.state == "speaking" and step_out_reason(text) != "crisis" and not control:
+                if self.state == "speaking" and not crisis and not control:
                     # Only the page's pause lets words in while Wren speaks: it heard voice clearly
-                    # louder than the room's talkers. Without one, these are the room's. A crisis
-                    # always gets through: it must never be dropped (CLAUDE.md, Wren's boundaries).
+                    # louder than the room's talkers. Without one, these are the room's.
                     logger.info("ignored words while Wren spoke: no pause from the page")
                     return
                 await self._interrupt(reply)

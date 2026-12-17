@@ -1329,6 +1329,76 @@ def test_a_crisis_over_wren_interrupts_without_a_page_pause():
         session.__exit__(None, None, None)
 
 
+# D01 (code review 2026-12-09): every word of "I want to die" is in this reply, so the echo and backchannel filters
+# took the crisis for Wren's own voice and dropped it. It isn't in Wren's order, so it's the owner's.
+ECHO_HEAVY = ["I want to hear how it went first. ", "That's a hill to die on. "]
+
+
+def test_a_crisis_over_an_echo_heavy_reply_interrupts_after_a_page_pause():
+    chat = FakeChat([OPENING, ECHO_HEAVY], hang_after={1: 2})
+    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    try:
+        ws.send_json({"type": "user_text", "text": "How was my answer?"})
+        wire.until("segment_end", turn=2, seg=1)
+        ws.send_json({"type": "playback", "turn": 2, "seg": 0, "event": "start"})
+        ws.send_json({"type": "barge_in", "turn": 2, "seg": 0, "played_ms": 100, "onset_ms": 120})
+        wire.quiet(0.1)
+        stt.emit(final("I want to die.", 0.1, 0.9))
+        wire.until("interrupt", turn=2, timeout=2)
+        send_silence(ws, stt, 1.0)
+        user, _ = wire.until("user_turn", turn=3, timeout=3)
+        assert user["text"] == "I want to die."
+        segment, _ = wire.until("segment", turn=3, timeout=2)
+        assert segment["text"] == WRENS_CRISIS_LINE
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_a_crisis_over_an_echo_heavy_reply_interrupts_without_a_page_pause():
+    chat = FakeChat([OPENING, ECHO_HEAVY], delay_before={0: 1.0})
+    session, ws, wire, stt = room_session(chat, playback_grace_s=5.0)
+    try:
+        speaking_turn_2(ws, wire)  # Wren is still speaking: the page never paused it
+        stt.emit(final("I want to die.", 0.1, 0.9))
+        wire.until("interrupt", turn=2, timeout=2)
+        send_silence(ws, stt, 1.0)
+        user, _ = wire.until("user_turn", turn=3, timeout=3)
+        assert user["text"] == "I want to die."
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_wrens_own_words_about_a_crisis_heard_back_never_interrupt_it():
+    # Without this, a reply that says "suicide" would cut itself off when the mic picks it up, and could loop.
+    chat = FakeChat([OPENING, ["If you're thinking about suicide, call or text nine eight eight. "]], hang_after={1: 1})
+    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    try:
+        ws.send_json({"type": "user_text", "text": "Some weeks are a lot."})
+        wire.until("segment_end", turn=2, seg=0)
+        ws.send_json({"type": "playback", "turn": 2, "seg": 0, "event": "start"})
+        ws.send_json({"type": "barge_in", "turn": 2, "seg": 0, "played_ms": 900, "onset_ms": 950})
+        wire.quiet(0.1)
+        stt.emit(final("thinking about suicide call or text nine eight eight", 0.1, 0.9))  # the speakers, heard back
+        later = wire.quiet(0.4)
+        assert not [m for m in later if m["type"] in ("interrupt", "user_turn")]
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_a_crisis_in_the_echo_tail_becomes_a_turn():
+    chat = FakeChat([OPENING, ["I want to hear the story you'd die on. "]])
+    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    try:
+        ws.send_json({"type": "user_text", "text": "What should I practice?"})
+        play(ws, wire, turn=2)
+        send_silence(ws, stt, 1.0)
+        stt.emit(final("I want to die.", 0.1, 0.9))  # every word was in Wren's reply, but not in its order
+        user, _ = wire.until("user_turn", turn=3, timeout=2)
+        assert user["text"] == "I want to die."
+    finally:
+        session.__exit__(None, None, None)
+
+
 def test_a_reply_finishes_even_if_the_browser_never_reports_playback():
     with voice_session(make_runtime(FakeChat([["I'm Wren, an AI."]]), stt=FakeStt())) as (ws, wire, _):
         wire.until("reply_end", turn=1)  # all audio sent; the page never says it played
