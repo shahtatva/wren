@@ -7,8 +7,9 @@ from datetime import datetime, timezone
 # picks those one by one with `python -m app.tools.extract_sessions --session ID` (their call, 2026-12-11).
 EXTRACTION_SHIPPED = datetime(2026, 12, 12, tzinfo=timezone.utc)
 # Replies started recording which memories they used (last_used_at) after this. Compaction drops a minor memory only
-# when it was created later, because an earlier one's use was never recorded. Set it to when the change is deployed.
-USAGE_TRACKING_SHIPPED = datetime(2026, 12, 13, tzinfo=timezone.utc)
+# when it was created later, because an earlier one's use was never recorded. Set it to when the change is deployed,
+# or later: too early lets a use that was never recorded count as no use, while too late only spares a few memories.
+USAGE_TRACKING_SHIPPED = datetime(2026, 12, 19, tzinfo=timezone.utc)
 
 
 @dataclass(frozen=True)
