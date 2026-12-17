@@ -20,11 +20,20 @@ STOP_WORDS = frozenset({"wait", "stop", "hold", "hang", "sorry", "actually", "no
 
 _WORD = re.compile(r"[a-z0-9']+")
 _HUM = re.compile(r"[mh]+|(?:uh|um)+")  # mmm, hmmm, mhm, uhuh
+_DIGITS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
 
 
 def words(text: str) -> list[str]:
+    """Lowercase words. A number in digits becomes its digits as words: Wren says "nine eight eight", and
+    Nova-3's smart_format writes it back as "988"."""
     text = text.lower().replace("’", "'").replace("-", "")
-    return _WORD.findall(text)
+    out: list[str] = []
+    for word in _WORD.findall(text):
+        if word.isdigit():
+            out.extend(_DIGITS[int(d)] for d in word)
+        else:
+            out.append(word)
+    return out
 
 
 def _backchannel(word: str) -> bool:

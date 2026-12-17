@@ -1368,7 +1368,11 @@ def test_a_crisis_over_an_echo_heavy_reply_interrupts_without_a_page_pause():
         session.__exit__(None, None, None)
 
 
-def test_wrens_own_words_about_a_crisis_heard_back_never_interrupt_it():
+@pytest.mark.parametrize("heard", [
+    "thinking about suicide call or text nine eight eight",
+    "If you're thinking about suicide, call or text 988.",  # smart_format writes the number as digits
+])
+def test_wrens_own_words_about_a_crisis_heard_back_never_interrupt_it(heard):
     # Without this, a reply that says "suicide" would cut itself off when the mic picks it up, and could loop.
     chat = FakeChat([OPENING, ["If you're thinking about suicide, call or text nine eight eight. "]], hang_after={1: 1})
     session, ws, wire, ready, stt, rt = speaking_session(chat)
@@ -1378,7 +1382,7 @@ def test_wrens_own_words_about_a_crisis_heard_back_never_interrupt_it():
         ws.send_json({"type": "playback", "turn": 2, "seg": 0, "event": "start"})
         ws.send_json({"type": "barge_in", "turn": 2, "seg": 0, "played_ms": 900, "onset_ms": 950})
         wire.quiet(0.1)
-        stt.emit(final("thinking about suicide call or text nine eight eight", 0.1, 0.9))  # the speakers, heard back
+        stt.emit(final(heard, 0.1, 0.9))  # the speakers, heard back
         later = wire.quiet(0.4)
         assert not [m for m in later if m["type"] in ("interrupt", "user_turn")]
     finally:

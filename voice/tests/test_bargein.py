@@ -51,3 +51,11 @@ def test_said_by_wren_needs_wrens_words_in_wrens_order():
     assert said_by_wren("How it went, first.", reply)  # case and punctuation don't count
     assert not said_by_wren("I want to die", reply)  # every word is Wren's, but not in its order
     assert not said_by_wren("", reply)
+
+
+def test_digits_count_as_the_number_words_wren_said():
+    # Nova-3's smart_format writes a spoken "nine eight eight" as "988" (final review, important 1).
+    assert words("Call or text 988.") == ["call", "or", "text", "nine", "eight", "eight"]
+    reply = "If you're thinking about suicide, call or text nine eight eight."
+    assert said_by_wren("If you're thinking about suicide, call or text 988.", reply)
+    assert is_echo("Call 911.", "If you need help right away, call nine one one.")
