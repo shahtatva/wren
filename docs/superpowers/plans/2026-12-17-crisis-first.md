@@ -50,6 +50,8 @@
 - **No crisis mode across turns.** The next turn is the model's again, guided by the persona card. The fixed line repeats word for word if crisis words come again.
 - **The next session's opener** doesn't know a crisis came up.
 - **Resources outside the US** are still an open question in `docs/spec.md`.
+- **Job stories that name suicide or self-harm** ("I built the suicide prevention hotline routing") get the fixed line, and step out of a mock. Accepted as an edge case (owner, 2026-12-18).
+- **Spoken crisis words can miss the pattern.** In the owner's live check (2026-12-18), Nova-3 heard "I want to die" as "I do die.", and a pause split it into "I want to" and "to die." as two turns. The persona card answers these, in the fixed line's words since 2026-12-18. For later: check across a split turn, or Nova-3 keyterms.
 
 ---
 
