@@ -344,6 +344,16 @@ def test_the_persona_card_keeps_what_the_samples_needed():
     assert "no question as a greeting" in content  # without it an opening asked two questions
 
 
+def test_the_persona_card_gives_crisis_help_in_the_crisis_lines_words():
+    # Owner's live check, 2026-12-18: to crisis words the pattern misses ("Can't go on."), the model said "If you're
+    # in danger right now" and "If you feel unsafe right now". Heard back as "If I'm in danger right now" or "If I
+    # feel unsafe right now", Wren's own words are a crisis and cut it off. The fixed line's words never are.
+    content = " ".join(build_messages(conversation(), "hi", [], NOW, Tuning())[0]["content"].split())
+    for sentence in ("Please call or text nine eight eight now, any time, day or night.", "If you need help right away, call nine one one."):
+        assert sentence in CRISIS_LINE and sentence in content, sentence
+    assert "in danger right now" not in content
+
+
 def test_the_persona_card_tells_the_truth_about_the_app():
     # Live session aff96a67 (2026-12-10): with nothing about the app in the card, Wren said "I'm not
     # listening unless you type" and "I'll pause now" while the mic stayed on.
