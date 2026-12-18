@@ -23,7 +23,8 @@ that's slower than the gate goes out as soon as it's ready. Typed turns, the ope
 crisis never wait.
 
 "Stop listening", said or typed as the whole message, is caught here, not by the model (controls.py):
-the mic goes off, the page is told, and Wren says one fixed line. Only a tap turns it back on.
+the mic goes off, the page is told, and Wren says one fixed line. Only a tap turns it back on. Over
+Wren's answer to a crisis, the mic goes off and the answer plays on, said or typed.
 
 In a mock interview, run_turn says who speaks each segment. A segment spoken in role
 reaches the page with "role": "interviewer", and a "mock" message goes out before each
@@ -136,6 +137,11 @@ class Reply:
     def shown(self) -> bool:
         """The page has seen this turn: its gate opened."""
         return self.released or self.releasing
+
+    @property
+    def answers_crisis(self) -> bool:
+        """It answers the owner's crisis, which asking Wren to stop listening never cuts off."""
+        return self.user_text is not None and step_out_reason(self.user_text) == "crisis"
 
     def full_text(self) -> str:
         return " ".join(s.text for s in self.segments)
@@ -525,7 +531,10 @@ class VoiceSession:
                     # louder than the room's talkers. Without one, these are the room's.
                     logger.info("ignored words while Wren spoke: no pause from the page")
                     return
-                await self._interrupt(reply)
+                # Asking Wren to stop listening never cuts off its answer to a crisis: the commit below turns the mic
+                # off and the answer plays on (_mute_on_request). A pause from the page ends once they're quiet.
+                if crisis or not control or not reply.answers_crisis:
+                    await self._interrupt(reply)
             elif reply is not None and self.state == "thinking" and real_words(text):
                 if not self._heard_you(now) and step_out_reason(text) != "crisis":
                     logger.info("ignored words while Wren prepared a reply: not the owner's voice")
@@ -894,10 +903,7 @@ class VoiceSession:
         if one is on, stays where it is. Only the owner's tap turns the mic back on."""
         reply = self.reply
         # A crisis comes first: Wren's answer to one is never cut off, and one still waiting is answered.
-        answering_crisis = (
-            reply is not None and not reply.finished and reply.user_text is not None
-            and step_out_reason(reply.user_text) == "crisis"
-        )
+        answering_crisis = reply is not None and not reply.finished and reply.answers_crisis
         if reply is not None and not reply.finished and not answering_crisis:
             await self._interrupt(reply)
         self.mic_on, self._muted_at = False, clock.now()

@@ -1070,6 +1070,31 @@ def test_stop_listening_never_cuts_off_an_answer_to_a_crisis():
         session.__exit__(None, None, None)
 
 
+@pytest.mark.parametrize("page_paused", [False, True])
+def test_saying_stop_listening_never_cuts_off_the_crisis_line(page_paused):
+    # The owner's live check, 2026-12-18: typed, "stop listening" kept the crisis line going. Said out loud, it was
+    # taken as an interruption first, so the line was cut and Wren said the muted line instead.
+    chat = FakeChat([OPENING])
+    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    try:
+        ws.send_json({"type": "user_text", "text": CRISIS_LINE})
+        wire.until("segment_end", turn=2, seg=0)
+        ws.send_json({"type": "playback", "turn": 2, "seg": 0, "event": "start"})
+        if page_paused:  # the page heard their voice and paused Wren
+            ws.send_json({"type": "barge_in", "turn": 2, "seg": 0, "played_ms": 400, "onset_ms": 450})
+            wire.quiet(0.1)
+        stt.emit(final("Stop listening.", 0.1, 0.9))
+        mic, seen = wire.until("mic", timeout=2)
+        later = wire.quiet(1.0)
+        assert mic["on"] is False
+        assert not [m for m in seen + later if m["type"] in ("interrupt", "user_turn")]
+        assert not [m for m in seen + later if m.get("text") == MUTED_LINE]
+        if page_paused:
+            assert [m for m in seen + later if m["type"] == "resume" and m["turn"] == 2]  # the line plays on
+    finally:
+        session.__exit__(None, None, None)
+
+
 def test_a_crisis_waiting_for_the_rest_of_the_turn_is_answered_when_they_ask_to_mute():
     # Wren's line for it is slow to start, so they go on before any of it plays, and their words wait.
     chat = FakeChat([OPENING])
