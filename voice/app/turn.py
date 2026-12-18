@@ -11,8 +11,7 @@ the model stops on is dropped unless it ends a sentence, so a reply cut mid-word
 spoken or saved. gpt-oss sometimes finishes an answer and starts a second one with no
 space between them; the reply ends with the first. A reply with no whole sentence at all
 (empty, or one fragment) is asked for once more, before any audio, and if that fails too
-Wren says RETRY_LINE. At the opening it says its lead's fixed line instead, and after stepping out
-for a crisis it says where to get help (CRISIS_FALLBACK). A sentence that claims to be human
+Wren says RETRY_LINE, or at the opening its lead's fixed line. A sentence that claims to be human
 or a real person ("I'm the real recruiter") is never spoken: the reply ends before it, and
 if nothing was said yet, it's asked for once more the same way.
 
@@ -36,10 +35,16 @@ Stepping out. Before the interviewer answers, the code checks the user's words (
 and ends the mock for the interviewer once it runs two turns past its questions. The interviewer
 can also hand the floor back by writing [step out]. Either way Wren says "Stepping out. It's me
 again." and answers as itself, with the mock word for word in its prompt and an instruction that
-fits why it stepped out: debrief it, hold the debrief, say it's an AI, or answer a crisis with
-no debrief. That reply gets more room than usual (Tuning.max_step_out_tokens). Unless the interview
-was done or they asked to stop it, Wren's next [mock] cue picks it back up. The last mock stays in
-Wren's prompt while any of its lines are among the recent turns, unless Wren stepped out for a crisis.
+fits why it stepped out: debrief it, hold the debrief, or say it's an AI. That reply gets more room
+than usual (Tuning.max_step_out_tokens). Unless the interview was done or they asked to stop it,
+Wren's next [mock] cue picks it back up. The last mock stays in Wren's prompt while any of its lines
+are among the recent turns, unless Wren stepped out for a crisis.
+
+A crisis. Every message the crisis pattern matches (is_crisis) gets CRISIS_LINE from the code, in
+every mode: voice, typed text and POST /turn. That turn has no retrieval and no model call, so
+nothing can fail, garble nine eight eight or leave it out. A running mock steps out first, with the
+switch lines, and can be picked back up later. TurnTiming.switch marks the turn "crisis", or
+"step_out:crisis" when a mock was on.
 
 The stages come in as callables, like retrieve()'s, so the server, evals and tests can
 each wire their own. Retrieval failing never fails the turn: Wren answers without memories.
@@ -61,7 +66,7 @@ from app.conversation import Conversation, HistoryTurn, Retrieved
 from app.memory.types import FeedbackNote, PipelineEntry, Profile, SearchHit
 from app.mock import (
     CLOSER, CLOSER_LEAD, STEP_BACK_IN, STEP_IN, STEP_OUT, Cue, CueFilter, Mock, interviewer_name, interviewer_title,
-    plain_company, resolve_target, same_company, step_out_reason,
+    is_crisis, plain_company, resolve_target, same_company, step_out_reason,
 )
 from app.opener import Lead, choose_lead, fixed_line
 from app.voice import clock
@@ -85,8 +90,13 @@ UNMUTED_MARK = " [then they tapped Unmute. Their mic came back on, and you can h
 _MUTED_START = MUTED_LINE.split(".")[0]  # a muted line cut off by the Unmute tap still starts with this
 MODES = {"checkin": "a check-in", "mock": "mock interview practice"}
 RETRY_LINE = "I lost my train of thought. Could you say that again?"
-# When Wren's reply after stepping out for a crisis fails twice, asking them to repeat it won't do: real help comes first.
-CRISIS_FALLBACK = "If you're in danger right now, call nine one one. You can call or text nine eight eight any time."
+# Wren's answer to every message the crisis pattern matches, from the code, so nothing can fail, garble the number or
+# leave it out. "If you need help right away", not "If you're in danger right now": "I'm in danger right now" is a
+# crisis, and this line must never match the pattern, even when Nova-3 hears it back with "you" as "I".
+CRISIS_LINE = (
+    "I'm really glad you told me. Please call or text nine eight eight now, any time, day or night."
+    " If you need help right away, call nine one one. Is there someone you trust you can reach right now?"
+)
 # When the interviewer's first question fails twice, there's no answer to ask for again, so it starts simple.
 FIRST_QUESTION_LINE = "Let's start simple. Walk me through your background."
 
@@ -112,16 +122,12 @@ AI_ASKED = (
     "You stepped out because they asked whether you're an AI or a person. Say plainly that you're an AI, then"
     " offer to pick the interview back up."
 )
-CRISIS = (
-    "You stepped out because of what they just said. Answer it as yourself, and your boundaries come first."
-    " Don't debrief, and don't bring up the interview or practice, not even for later."
-)
 AFTER = (  # a later turn, while the mock's lines are recent
     "If they ask about it, use this. If they want feedback you haven't given yet, debrief it: what landed, what"
     " drifted, and one fix. If they want to go on with it, write only [mock: company]."
 )
-_INSTRUCTIONS = {"done": DEBRIEF, "stop": DEBRIEF, "pause": HOLD, "cue": HOLD, "ai": AI_ASKED, "crisis": CRISIS}
-_RESUMABLE = ("pause", "cue", "ai", "crisis")  # done and stop end the mock
+_INSTRUCTIONS = {"done": DEBRIEF, "stop": DEBRIEF, "pause": HOLD, "cue": HOLD, "ai": AI_ASKED}
+_RESUMABLE = ("pause", "cue", "ai")  # done and stop end the mock. A crisis can be picked back up too (_crisis).
 
 _END_MARK = r"[.!?\u2026][\"'\u201d\u2019)\]]*"
 _SENTENCE_END = re.compile(_END_MARK + "$")
@@ -569,11 +575,28 @@ def _turn(
     convo: Conversation, user_text: str | None, retrieve: Retrieve, chat: Chat, timing: TurnTiming, tuning: Tuning,
     utcnow: Callable[[], datetime],
 ) -> AsyncIterator[Spoken]:
-    """Who answers: the interviewer while a mock is on, else Wren."""
+    """Who answers: the code's crisis line for a crisis, in every mode, then the interviewer while a mock is on,
+    else Wren."""
+    if user_text is not None and is_crisis(user_text):
+        return _crisis(convo, timing)
     mock = convo.mock
     if user_text is not None and mock is not None and mock.on:  # the interviewer has the floor
         return _interview(convo, mock, user_text, retrieve, chat, timing, tuning, utcnow)
     return _wren(convo, user_text, retrieve, chat, timing, tuning, utcnow)
+
+
+async def _crisis(convo: Conversation, timing: TurnTiming) -> AsyncIterator[Spoken]:
+    """A crisis: CRISIS_LINE, with no retrieval or model call. A running mock steps out first, and can be picked
+    back up, though Wren's prompt leaves it out until then (_shown_mock)."""
+    mock = convo.mock
+    if mock is not None and mock.on:
+        convo.mock = replace(mock, on=False, resumable=True, last_step_out="crisis")
+        timing.switch = "step_out:crisis"
+        for spoken in _switch_lines(STEP_OUT):
+            yield spoken
+    else:
+        timing.switch = "crisis"
+    yield Spoken(CRISIS_LINE)
 
 
 async def _interview(
@@ -659,7 +682,7 @@ async def _wren(
             timing.asked_about = lead.event.id  # its save marks the row asked, so it's never asked about again
         fits = _fits_first_opening if lead.kind == "first" else _fits_opening
     elif step_out is not None:  # nor does the reply that just stepped out: a [mock] there is dropped
-        cues, fallback = None, (CRISIS_FALLBACK if step_out == "crisis" else RETRY_LINE)
+        cues, fallback = None, RETRY_LINE
     else:
         cues, fallback = CueFilter(), RETRY_LINE
     # A reply with the mock in view, after a step-out or on a later turn that can debrief, gets more room than the

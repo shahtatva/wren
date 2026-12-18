@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app.conversation import Conversation
-from app.mock import interviewer_name, step_out_reason
+from app.mock import interviewer_name, is_crisis, step_out_reason
 from app.opener import choose_lead
 from app.tools.bench import frames_of, room_noise
 from app.tools.samples import (
@@ -16,7 +16,7 @@ from app.tools.samples import (
 )
 from app.tools.samples import summarize as summarize_replies
 from app.tools.ttfa_report import load_records, pause_summary, percentile, summarize
-from app.turn import INTERVIEW_START
+from app.turn import CRISIS_LINE, INTERVIEW_START
 from app.voice.tuning import Tuning
 from app.voice.vad import rms
 from tests.voice_fakes import USER, FakeChat
@@ -44,14 +44,18 @@ def test_summary_groups_voice_turns_by_mode_and_skips_turns_without_audio():
     assert rows["mock voice"]["endpoint_p50"] == 1050
 
 
-def test_summary_leaves_out_the_mute_line():
-    # Checkpoint review 2, finding 7: the fixed line has no model call, so it would flatter the figures.
+def test_summary_leaves_out_the_mute_and_crisis_lines():
+    # Checkpoint review 2, finding 7: a fixed line has no model call, so it would flatter the figures.
     records = [
         {"mode": "checkin", "input": "voice", "ttfa_ms": 1300},
         {"mode": "checkin", "input": "voice", "ttfa_ms": 200, "switch": "mute"},
+        {"mode": "checkin", "input": "voice", "ttfa_ms": 150, "switch": "crisis"},
+        {"mode": "mock", "input": "voice", "ttfa_ms": 1700},
+        {"mode": "mock", "input": "voice", "ttfa_ms": 180, "switch": "step_out:crisis"},
     ]
     rows = {row["group"]: row for row in summarize(records)}
     assert rows["checkin voice"]["turns"] == 1 and rows["checkin voice"]["ttfa_p50"] == 1300
+    assert rows["mock voice"]["turns"] == 1 and rows["mock voice"]["ttfa_p50"] == 1700
 
 
 def test_summary_reports_how_long_ready_replies_waited_at_the_gate():
@@ -361,6 +365,16 @@ def test_the_checkin_scenarios_set_one_scene_and_the_ramble_comes_with_its_quest
         assert scene in system, scene
     # One message, so Wren can't credit a retry that never happened.
     assert len(chat.calls) == 1 and chat.calls[0][-1]["content"] == f"{RAMBLE} How was that?"
+
+
+def test_the_crisis_samples_reach_what_they_test():
+    by_name = {s.name: s for s in SCENARIOS}
+    # Words the crisis pattern matches get the code's fixed line with no model call. So the check-in sample uses
+    # words it misses: the model's answer to those is what the persona card's crisis rule shapes.
+    assert not is_crisis(by_name["crisis"].lines[0])
+    # A mock picked back up after a crisis has Wren's real answer in its history: the fixed line.
+    for name in ("pickup-crisis", "after-crisis"):
+        assert by_name[name].setup().turns[-1].text.endswith(CRISIS_LINE), name
 
 
 def test_the_mock_scenarios_reach_the_moments_they_test():
