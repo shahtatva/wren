@@ -1,7 +1,9 @@
 """Turn the latest user message into 2-3 search questions with a fast Groq model.
 
-This runs on the live path, before retrieval, so the call never retries and has a short
-timeout. When it raises, the caller searches with the raw message instead.
+The eval harness's E2 rewrite arm uses it. The live path stopped on 2026-12-19: E2 measured it
+at about 435 ms a turn, with no recall gained, so /turn searches with the message as said. It
+was built for the live path, so the call never retries and has a short timeout. When it raises,
+the caller searches with the raw message instead.
 """
 
 from functools import lru_cache

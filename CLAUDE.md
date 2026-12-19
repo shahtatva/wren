@@ -40,8 +40,8 @@ Browser mic → WebSocket → Deepgram Nova-3 streaming speech-to-text → `/tur
   - the top ~8 retrieved memories
   - live signals: mode, time of day, days since the last session
 - **Retrieval:**
-  1. A fast model writes 2–3 search questions from the latest user message.
-  2. `hybrid_search()` runs vector and full-text search for each question.
+  1. The latest user message, as said, is the search query. A fast model used to rewrite it into 2–3 questions first; E2 (2026-12-19) found that cost about 435 ms a turn and gained no recall.
+  2. `hybrid_search()` runs vector and full-text search for it.
   3. Results are merged with reciprocal rank fusion, then boosted by recency and importance.
   4. Budget: under 300 ms.
 - **Compaction (twice a week, active users):** merge near-duplicates, let newer facts supersede older ones, turn past interview dates into "how did it go?" prompts, and drop low-value entries.

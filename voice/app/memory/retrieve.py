@@ -1,6 +1,9 @@
 """Memory retrieval for one turn. Design: CLAUDE.md "Memory design", Retrieval.
 
-1. A fast model rewrites the latest user message into 2-3 search questions.
+1. The query step (rewrite) turns the latest user message into the search questions. The live
+   path uses the message as said: E2 (2026-12-19) measured a fast model rewriting it into 2-3
+   questions at about 435 ms a turn, with no recall gained. The eval harness passes its E2
+   arms here: the raw message, rewritten questions, or a HyDE note.
 2. All questions are embedded in one call, and hybrid_search() runs for each of them in
    one database round trip.
 3. The per-question results are merged by adding up each memory's scores.
