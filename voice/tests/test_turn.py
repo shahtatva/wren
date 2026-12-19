@@ -11,6 +11,7 @@ from app.memory.types import FeedbackNote, PipelineEntry, Profile, SearchHit
 from app.mock import CLOSER, Mock, Target, is_crisis
 from app.opener import FIRST_OPENING_LINE
 from app.turn import (
+    CRISIS_AGAIN_LINE,
     CRISIS_LINE,
     INTERVIEW_RESUME,
     INTERVIEW_START,
@@ -819,11 +820,75 @@ def test_the_crisis_line_names_988_and_never_matches_the_crisis_pattern():
         "I'm really glad you told me. Please call or text nine eight eight now, any time, day or night."
         " If you need help right away, call nine one one. Is there someone you trust you can reach right now?"
     )
-    # Nova-3 hearing it back through the speakers, even misheard: every "you" as "I", or any one of them.
-    parts = CRISIS_LINE.split("you")
-    misheard = ["I".join(parts)] + ["you".join(parts[: i + 1]) + "I" + "you".join(parts[i + 1 :]) for i in range(len(parts) - 1)]
-    for heard in (CRISIS_LINE, *misheard):
+    for heard in heard_back(CRISIS_LINE):
         assert not is_crisis(heard), heard
+
+
+def heard_back(line: str) -> list[str]:
+    """A line as Nova-3 might hear it back through the speakers: as said, every "you" as "I", or any one of them."""
+    parts = line.split("you")
+    one_each = ["you".join(parts[: i + 1]) + "I" + "you".join(parts[i + 1 :]) for i in range(len(parts) - 1)]
+    return [line, "I".join(parts), *one_each]
+
+
+def test_the_crisis_again_line_is_short_names_988_and_never_matches_the_crisis_pattern():
+    assert CRISIS_AGAIN_LINE == (
+        "I hear you. You can call or text nine eight eight any time. If you need help right away, call nine one one."
+    )
+    assert len(CRISIS_AGAIN_LINE.split()) < len(CRISIS_LINE.split()) * 2 // 3
+    for heard in heard_back(CRISIS_AGAIN_LINE):
+        assert not is_crisis(heard), heard
+
+
+def crisis_turn(convo, text):
+    chat, timing = ScriptedChat(), TurnTiming(len(convo.turns) + 1, "checkin", "voice")
+    out = asyncio.run(_collect(run_turn(convo, text, retrieve=_no_memories, chat=chat, timing=timing)))
+    assert chat.calls == 0 and timing.switch == "crisis"
+    return out
+
+
+def test_a_crisis_right_after_the_crisis_line_gets_the_shorter_line():
+    # The owner's live check, 2026-12-19: "...so that I don't kill myself in front of the interviewer" got the line,
+    # and so did "I don't mean, like, kill myself", word for word. They asked: "Are you angry with me?"
+    convo = conversation()
+    convo.add("user", "How should I present myself so that I don't kill myself in front of the interviewer?")
+    convo.add("wren", CRISIS_LINE)
+    clarified = "Oh, no. I don't mean, like, kill myself. Like, I don't butcher myself in front of the interview."
+    assert crisis_turn(convo, clarified) == [CRISIS_AGAIN_LINE]
+    convo.add("user", clarified)
+    convo.add("wren", CRISIS_AGAIN_LINE)
+    assert crisis_turn(convo, "I still want to die.") == [CRISIS_AGAIN_LINE]  # still short while it's fresh
+
+
+@pytest.mark.parametrize("heard, line", [
+    # cut off after its first sentence: they heard Wren take it in, so the help is fresh
+    ("I'm really glad you told me. Please call or text nine eight eight now, any time, day or night. If you need help right", CRISIS_AGAIN_LINE),
+    ("I'm really glad you told me.", CRISIS_AGAIN_LINE),
+    ("I'm really glad", CRISIS_LINE),  # cut off before that: they heard no help at all
+])
+def test_a_crisis_line_cut_off_counts_once_its_first_sentence_was_heard(heard, line):
+    convo = conversation()
+    convo.add("user", "I want to die.")
+    convo.add("wren", heard, interrupted=True)
+    assert crisis_turn(convo, "I want to die.") == [line]
+
+
+def test_a_crisis_after_other_talk_gets_the_whole_line_again():
+    convo = conversation()
+    convo.add("user", "I want to die.")
+    convo.add("wren", CRISIS_LINE)
+    convo.add("user", "Thanks. Can we look at my opener?")
+    convo.add("wren", "Sure. Lead with the result. Want to try it?")
+    assert crisis_turn(convo, "Honestly I want to die.") == [CRISIS_LINE]
+
+
+def test_a_crisis_again_after_stepping_out_of_a_mock_gets_the_shorter_line():
+    convo = in_mock(2)
+    out, _, _, _ = step_out_turn(convo, "I keep thinking about killing myself.")
+    assert out == ["Stepping out.", "It's me again.", CRISIS_LINE]
+    convo.add("user", "I keep thinking about killing myself.", mock=1)
+    convo.add("wren", " ".join(out))  # the session saves the reply as one turn
+    assert crisis_turn(convo, "I really want to die.") == [CRISIS_AGAIN_LINE]
 
 
 @pytest.mark.parametrize("text", ["I want to die.", "I keep thinking about killing myself."])

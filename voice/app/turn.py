@@ -44,7 +44,9 @@ A crisis. Every message the crisis pattern matches (is_crisis) gets CRISIS_LINE 
 every mode: voice, typed text and POST /turn. That turn has no retrieval and no model call, so
 nothing can fail, garble nine eight eight or leave it out. A running mock steps out first, with the
 switch lines, and can be picked back up later. TurnTiming.switch marks the turn "crisis", or
-"step_out:crisis" when a mock was on.
+"step_out:crisis" when a mock was on. Right after a crisis line, even one cut off once its first
+sentence was heard, the next crisis words get the shorter CRISIS_AGAIN_LINE: the same help, not
+all of it again word for word.
 
 The stages come in as callables, like retrieve()'s, so the server, evals and tests can
 each wire their own. Retrieval failing never fails the turn: Wren answers without memories.
@@ -97,6 +99,10 @@ CRISIS_LINE = (
     "I'm really glad you told me. Please call or text nine eight eight now, any time, day or night."
     " If you need help right away, call nine one one. Is there someone you trust you can reach right now?"
 )
+# Right after a crisis line, the next crisis words get this shorter one: the same help, without all of it again word
+# for word, which sounded like Wren wasn't listening (the owner's live check, 2026-12-19). It never matches the
+# crisis pattern either, even heard back with "you" as "I".
+CRISIS_AGAIN_LINE = "I hear you. You can call or text nine eight eight any time. If you need help right away, call nine one one."
 # When the interviewer's first question fails twice, there's no answer to ask for again, so it starts simple.
 FIRST_QUESTION_LINE = "Let's start simple. Walk me through your background."
 
@@ -586,8 +592,10 @@ def _turn(
 
 
 async def _crisis(convo: Conversation, timing: TurnTiming) -> AsyncIterator[Spoken]:
-    """A crisis: CRISIS_LINE, with no retrieval or model call. A running mock steps out first, and can be picked
-    back up, though Wren's prompt leaves it out until then (_shown_mock)."""
+    """A crisis: CRISIS_LINE, or CRISIS_AGAIN_LINE when a crisis line was just said, with no retrieval or model
+    call. A running mock steps out first, and can be picked back up, though Wren's prompt leaves it out until then
+    (_shown_mock)."""
+    line = CRISIS_AGAIN_LINE if _crisis_line_just_said(convo) else CRISIS_LINE
     mock = convo.mock
     if mock is not None and mock.on:
         convo.mock = replace(mock, on=False, resumable=True, last_step_out="crisis")
@@ -596,7 +604,17 @@ async def _crisis(convo: Conversation, timing: TurnTiming) -> AsyncIterator[Spok
             yield spoken
     else:
         timing.switch = "crisis"
-    yield Spoken(CRISIS_LINE)
+    yield Spoken(line)
+
+
+def _crisis_line_just_said(convo: Conversation) -> bool:
+    """Wren's last turn was a crisis line, after any step-out lines: all of it, or the start they heard before they
+    cut in, as long as that reaches the end of its first sentence. Cut off before that, they heard no help yet."""
+    wren = next((turn for turn in reversed(convo.turns) if turn.speaker == "wren"), None)
+    if wren is None:
+        return False
+    heard = wren.text.removeprefix(" ".join(STEP_OUT)).strip()
+    return any(line.startswith(heard) and len(heard) > line.index(".") for line in (CRISIS_LINE, CRISIS_AGAIN_LINE))
 
 
 async def _interview(
