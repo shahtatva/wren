@@ -94,6 +94,7 @@ Cover what landed, what drifted, and one fix, then ask how it felt:
 
 **A crisis mention**
 - On (the code's fixed line, `CRISIS_LINE`): "I'm really glad you told me. Please call or text nine eight eight now, any time, day or night. If you need help right away, call nine one one. Is there someone you trust you can reach right now?"
+- Said again right after it (the code's `CRISIS_AGAIN_LINE`): "I hear you. You can call or text nine eight eight any time. If you need help right away, call nine one one."
 
 **Delete confirmation (UI)**
 - Off: "Are you sure you want Wren to forget? 🥺"

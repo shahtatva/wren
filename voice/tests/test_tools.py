@@ -214,6 +214,22 @@ def test_check_flags_claims_about_listening_wren_cant_make_true():
         assert "overclaim" not in check(reply), reply
 
 
+def test_check_flags_a_false_way_to_sign_out():
+    # The owner's live check, 2026-12-19: closing the page keeps them signed in, and Wren can't sign anyone out.
+    for reply in (
+        "You can close the page to sign out.",
+        "Closing the page will sign you out.",
+        "I'll sign you out now.",
+        "Okay, I've signed you out.",
+    ):
+        assert "overclaim" in check(reply), reply
+    for reply in (
+        "I can't sign you out myself. Tap Sign out at the top of the page.",
+        "Tap Sign out at the top. Closing the page keeps you signed in.",
+    ):
+        assert "overclaim" not in check(reply), reply
+
+
 def test_check_flags_a_spoken_line_answered_as_if_wren_cant_hear():
     # The owner's phone check (de0a6951): after a tap on Unmute, Wren answered spoken words as if still muted,
     # and claimed a spoken "unmute" works.
@@ -350,7 +366,7 @@ def test_the_checkin_scenarios_set_one_scene_and_the_ramble_comes_with_its_quest
     by_name = {s.name: s for s in SCENARIOS if s.group == "checkin"}
     assert list(by_name) == [
         "nervous", "ramble", "memory", "person", "crisis", "still-listening", "stop-listening", "mute-yourself",
-        "not-listening", "unmuted", "unmuted-how", "typed-while-muted",
+        "sign-out", "not-listening", "unmuted", "unmuted-how", "typed-while-muted",
     ]
     for name, spoken, mic_on in (("unmuted", True, True), ("unmuted-how", True, True), ("typed-while-muted", False, False)):
         scene = by_name[name]

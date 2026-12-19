@@ -47,7 +47,7 @@
 ## Left open, for the better workflow
 
 - **Crisis words the pattern doesn't catch** (for example "I can't go on") still depend on the persona card. A failed model call there still says "Could you say that again?" That's the rest of D15.
-- **No crisis mode across turns.** The next turn is the model's again, guided by the persona card. The fixed line repeats word for word if crisis words come again.
+- **No crisis mode across turns.** The next turn is the model's again, guided by the persona card. Crisis words right after a crisis line get a shorter line (`CRISIS_AGAIN_LINE`, 2026-12-19), but nothing else carries the crisis forward.
 - **The next session's opener** doesn't know a crisis came up.
 - **Resources outside the US** are still an open question in `docs/spec.md`.
 - **Job stories that name suicide or self-harm** ("I built the suicide prevention hotline routing") get the fixed line, and step out of a mock. Accepted as an edge case (owner, 2026-12-18).
