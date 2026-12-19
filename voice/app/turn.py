@@ -604,6 +604,8 @@ async def _crisis(convo: Conversation, timing: TurnTiming) -> AsyncIterator[Spok
             yield spoken
     else:
         timing.switch = "crisis"
+    # One segment, not one per sentence: Aura says it slower that way, about 156 words a minute against 175 sentence
+    # by sentence (measured 2026-12-19, after the owner said it sounded fast; the repeat was the likelier cause).
     yield Spoken(line)
 
 
