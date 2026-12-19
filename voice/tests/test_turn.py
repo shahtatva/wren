@@ -370,6 +370,14 @@ def test_the_persona_card_tells_the_truth_about_the_app():
     assert "They can still type" in content
 
 
+def test_the_persona_card_says_how_signing_out_works():
+    # The owner's live check, 2026-12-19: asked "Can you sign me out?", Wren said to close the page. The page has a
+    # Sign out button, and closing it keeps them signed in: the sign-in lives on in the browser (web/lib/auth.ts).
+    content = " ".join(build_messages(conversation(), "hi", [], NOW, Tuning())[0]["content"].split())
+    assert "you can't sign them out" in content
+    assert "tap Sign out at the top" in content and "Closing the page doesn't sign them out." in content
+
+
 async def _no_memories(text):
     return Retrieved([], 0.0)
 
