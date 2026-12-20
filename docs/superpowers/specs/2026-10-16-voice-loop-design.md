@@ -487,7 +487,7 @@ How the policy decides:
 1. **Collect.** Append each `is_final` result to a buffer, and treat `speech_final` as a candidate end of turn, as Deepgram recommends. A candidate end that arrives while the silence detector hears the owner's own voice again doesn't commit: it waits for the next final, or at most `utterance_end_wait_s` (1 s).
 2. **Think hold, by wording.** Wait a little before committing, longer when the words sound unfinished (`sounds_unfinished`: they end on a conjunction, preposition, article, filler or auxiliary, or trail off with a comma, dash or ellipsis): check-ins 0 and 0.8 s, mocks 0.6 and 1.2 s. None for a crisis or "stop listening". New words or resumed speech cancel it.
 3. **Backstop.** `UtteranceEnd` commits the turn when noise keeps `speech_final` from firing. Ignore it when `last_word_end` is -1. While the owner's voice is heard it waits at most `utterance_end_wait_s`.
-4. **Speaking gate.** The reply starts at once, but reaches the page only once the owner has been quiet for the gate, counted from their last word: check-ins 0.8 and 2.0 s, mocks 2.0 and 3.0 s (finished and unfinished). Typed turns, the opening, a crisis and "stop listening" skip it. The design and its numbers: [listening controls](2026-12-10-listening-controls-design.md).
+4. **Speaking gate.** The reply starts at once, but reaches the page only once the owner has been quiet for the gate, counted from their last word: check-ins 1.5 and 2.0 s, mocks 2.0 and 3.0 s (finished and unfinished). Typed turns, the opening, a crisis and "stop listening" skip it. The design and its numbers: [listening controls](2026-12-10-listening-controls-design.md).
 
 The adapter emits the same events a Flux adapter would, so trying Flux later is an adapter swap.
 

@@ -127,19 +127,19 @@ When the gate opens, the server sends `user_turn`, then any segments that are wa
 - **Ends in a comma, a dash or an ellipsis.**
 - **Is under four words** in a mock answer, outside the step-out phrases. "So the…" or "Well, I" isn't an answer.
 
-Nova-3's punctuation alone can't decide it. `smart_format` puts a period at a pause mid-sentence. Tonight it wrote "but it is not. Being received." and "evolving into few? Few years." The trailing word is the stronger sign. A wrong "finished" costs what today costs. A wrong "unfinished" costs at most 1.0 s (mock) or 1.2 s (check-in) on that one reply.
+Nova-3's punctuation alone can't decide it. `smart_format` puts a period at a pause mid-sentence. Tonight it wrote "but it is not. Being received." and "evolving into few? Few years." The trailing word is the stronger sign. A wrong "finished" costs what today costs. A wrong "unfinished" costs at most 1.0 s (mock) or 0.5 s (check-in) on that one reply.
 
 ### 3. The numbers
 
 | | Think hold (finished) | Think hold (unfinished) | Speaking gate (finished) | Speaking gate (unfinished) |
 | --- | --- | --- | --- | --- |
-| Check-in | 0 s | 0.8 s | 0.8 s | 2.0 s |
+| Check-in | 0 s | 0.8 s | 1.5 s | 2.0 s |
 | Mock | 0.6 s | 1.2 s | 2.0 s | 3.0 s |
 
 **Why these numbers.**
 - **Mock, finished: 2.0 s.** That's just above the 1.75 s at which the owner was talked over, and above the 1.1-1.75 s thinking pauses measured six times in one answer.
 - **Mock, unfinished: 3.0 s.** Mid-sentence, a thinking pause can run longer, and the cost lands only on words that sound unfinished.
-- **Check-in, finished: 0.8 s.** It keeps the spec's p50 target of 1.0 s reachable.
+- **Check-in, finished: 1.5 s** (0.8 s until 2026-12-19). The owner's 14 mid-turn pauses from 2026-12-11 to 12-19 ran a median of 1.33 s, and 12 of them were longer than 0.8 s. Wren now waits them out: 10 were 1.5 s or less. With the query rewrite gone, a reply with memory on is ready about 1.2 to 1.35 s after the last word, so most turns wait about 0.15 to 0.3 s more. 0.8 s had kept the spec's p50 target of 1.0 s reachable. That target is now the owner's call ([end-of-turn plan](../plans/2026-12-19-end-of-turn.md), "Left open").
 - **Check-in, unfinished: 2.0 s.** It covers the job description's mid-sentence pauses.
 - **Think holds:** set so the model still finishes before the gate. Mock pipeline is about 0.6 s: commit at about 0.4 s + 0.6 s hold + 0.6 s pipeline is about 1.6 s, before the 2.0 s gate. That cuts the cancelled calls a long answer causes.
 
@@ -152,6 +152,8 @@ Nova-3's punctuation alone can't decide it. `smart_format` puts a period at a pa
 | Check-in, unfinished-sounding pause | about 1.65 s, often talked over | about 2.4 s, and pauses up to 2 s are safe |
 | Mock, finished | about 1.75 s | 2.0 s (+0.25 s) |
 | Mock, unfinished-sounding pause | about 1.75 s, talked over | 3.0 s |
+
+Since 2026-12-19, a check-in that sounds finished waits 1.5 s, so Wren's voice starts about 1.5 s after the last word, with memory on or off.
 
 **Mocks get their own TTFA target.** p50 of at most 2.0 s and p95 of at most 3.0 s, because a patient interviewer is the point. The spec's 1.0 s / 1.5 s stays for check-ins (decision 2).
 
@@ -301,7 +303,7 @@ Each has a recommended default the plan uses.
 
 ## Risks
 
-- **A real finish that sounds unfinished** ("…that's what I'd bring to the team." is fine, but "…and that's it, so" isn't) waits the long gate once. That's the cost of a wrong guess: 1.2 s at most.
+- **A real finish that sounds unfinished** ("…that's what I'd bring to the team." is fine, but "…and that's it, so" isn't) waits the long gate once. That's the cost of a wrong guess: 1.0 s at most.
 - **The owner pauses longer than the gate.** Wren speaks, and the owner barges in as today. `pauses_ms` shows how often, and the numbers move.
 - **Groq's free tier.** The think holds cut cancelled calls, but a long, halting answer still costs some. The turn record shows them.
 - **A false mute in a short answer.** "Mute." as a one-word answer is unlikely in an interview. The whole-message rule and the crisis-first order limit it, and unmuting is one tap.

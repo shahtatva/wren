@@ -22,6 +22,7 @@ from app.voice.events import SpeechStarted, Transcript
 from app.voice.protocol import USER_TEXT_MAX, Hello
 from app.turn import CRISIS_LINE as WRENS_CRISIS_LINE  # this file's CRISIS_LINE is the user's words
 from app.voice.session import MUTED_LINE, VoiceSession
+from app.voice.tuning import Tuning
 from tests.voice_fakes import (
     FAST,
     ORIGIN,
@@ -422,6 +423,27 @@ def test_owner_voice_during_the_gate_merges_without_the_page_seeing_it():
         assert not [m for m in seen if m.get("turn") == 2 and m["type"] in ("user_turn", "segment", "reply_end", "interrupt")]
         assert [m["outcome"] for m in seen if m["type"] == "metrics" and m["turn"] == 2] == ["continued"]  # the debug panel's
         assert not [a for a in wire.audio if a[0] == 2]
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_a_one_second_pause_after_a_finished_sounding_sentence_keeps_the_floor():
+    # The browser sample: about a second's pause after "with Dolan.", which Nova-3 closes with a period, so the words
+    # sound finished. The owner's real mid-turn pauses ran a median 1.33 s (14 of them, 2026-12-11 to 12-19).
+    chat = FakeChat([OPENING, ["Never heard."], ["Thursday with Dolan, got it."]])
+    tuning = replace(FAST, speak_checkin_s=Tuning().speak_checkin_s)  # the real check-in gate
+    session, ws, wire, ready, stt, rt = speaking_session(chat, tuning=tuning)
+    try:
+        send_silence(ws, stt, 1.0)
+        stt.emit(final("I have a recruiter screening with Dolan.", 0.1, 0.9))
+        seen = wire.quiet(1.0)  # a thinking pause: the reply is ready by now, and waits
+        assert not [m for m in seen if m.get("turn") == 2 and m["type"] in ("user_turn", "segment")]
+        for _ in range(15):  # they go on
+            ws.send_bytes(LOUD)
+        send_silence(ws, stt, 0.4)
+        stt.emit(final("Scheduled for Thursday.", 1.0, 1.6))
+        user, _ = wire.until("user_turn", turn=3, timeout=4)
+        assert user["text"] == "I have a recruiter screening with Dolan. Scheduled for Thursday."
     finally:
         session.__exit__(None, None, None)
 

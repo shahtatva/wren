@@ -83,7 +83,7 @@ def test_tuning_holds_and_gates():
     assert tuning.think_hold_s("checkin", True) == 0.8
     assert tuning.think_hold_s("mock", False) == 0.6
     assert tuning.think_hold_s("mock", True) == 1.2
-    assert tuning.speak_after_s("checkin", False) == 0.8
+    assert tuning.speak_after_s("checkin", False) == 1.5  # 0.8 s until the re-tune from real pauses, 2026-12-19
     assert tuning.speak_after_s("checkin", True) == 2.0
     assert tuning.speak_after_s("mock", False) == 2.0
     assert tuning.speak_after_s("mock", True) == 3.0
