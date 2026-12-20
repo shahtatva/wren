@@ -70,7 +70,7 @@ Job seekers rehearse alone, with tools that forget them. Each mock interview sta
 | --- | --- | --- |
 | **Recall@5** | Probes with a correct memory in the top 5 | ≥ 0.85 (stretch 0.90) |
 | **Time to first audio** | End of user turn → first audio byte sent | p50 ≤ 1.0 s, p95 ≤ 1.5 s |
-| Retrieval latency | Query rewrite → ranked results | p95 < 300 ms |
+| Retrieval latency | User message → ranked results | p95 < 300 ms |
 | Correct use | LLM judge: reply used memory correctly | ≥ 0.80 |
 | Stale-fact rate | Probes answered with a superseded fact | ≤ 5% |
 | "Already told you" | Moments per 10 real sessions | ≤ 1 |

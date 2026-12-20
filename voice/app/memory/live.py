@@ -24,7 +24,6 @@ from app.conversation import Background, Conversation, HistoryTurn, Retrieved
 from app.memory import store
 from app.memory.embed import embed_texts
 from app.memory.retrieve import retrieve as run_retrieval
-from app.memory.rewrite import rewrite_questions
 from app.memory.types import InterviewFields, KnownInterview, KnownMemory, Knows, Profile, Used
 from app.voice.tuning import Tuning
 
@@ -235,7 +234,9 @@ class PostgresMemory:
         def work():
             result = run_retrieval(
                 text,
-                lambda message: rewrite_questions(message, settings),
+                # The message as said, not rewritten into questions: E2 (2026-12-19) measured the rewrite at about
+                # 435 ms a turn, with no recall gained (raw 1.000, rewritten 0.967).
+                lambda message: [message],
                 lambda questions: embed_texts(questions, "query", settings),
                 search,
                 k=self._tuning.memories_k,

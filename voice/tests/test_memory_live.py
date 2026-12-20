@@ -214,6 +214,22 @@ def test_a_confirmation_is_remembered():
     assert asyncio.run(provider.age_confirmed(USER)) is True
 
 
+def test_live_retrieval_searches_the_message_as_said(monkeypatch):
+    # E2 rerun, 2026-12-19 (16abf89): rewriting the message into two or three questions cost about 435 ms a turn and
+    # gained no recall (raw 1.000, rewritten 0.967), so the live path searches with the user's words as they came.
+    connections(monkeypatch, LiveConn())
+    calls = []
+    monkeypatch.setattr(live, "rewrite_questions", lambda message, settings: calls.append("rewrite") or ["q1", "q2"], raising=False)
+    monkeypatch.setattr(store, "as_user", lambda conn, user_id: contextlib.nullcontext(conn))
+    monkeypatch.setattr(live, "embed_texts", lambda texts, task, settings: calls.append(("embed", texts, task)) or [[0.5] * 768 for _ in texts])
+    monkeypatch.setattr(store, "hybrid_search_many",
+                        lambda conn, user_id, questions, vectors, k: calls.append(("search", questions)) or [[] for _ in questions])
+    found = asyncio.run(PostgresMemory(SETTINGS).retrieve(USER, "Sprout moved my screen to Friday."))
+    said = ["Sprout moved my screen to Friday."]
+    assert calls == [("embed", said, "query"), ("search", said)]
+    assert found.hits == [] and found.fallback is None
+
+
 MEMORY_ID = UUID("0b8a3f5e-1c2d-4e6f-8a9b-0c1d2e3f4a5b")
 
 
