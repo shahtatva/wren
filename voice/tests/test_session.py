@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import math
 import threading
 import time
 from contextlib import ExitStack
@@ -53,6 +54,11 @@ def final(text, start, end, speech_final=True):
 
 def interim(text, start=0.0, end=0.5):
     return Transcript(text, False, False, start, end)
+
+
+def finalized(text: str = "", start: float = 0.0, end: float = 0.0) -> Transcript:
+    """Deepgram's answer to the session's Finalize: a final whose window runs past all the audio sent so far."""
+    return Transcript(text, True, False, start, end, from_finalize=True, through=math.inf)
 
 
 def test_bad_origin_is_refused_before_accept():
@@ -286,6 +292,7 @@ def test_a_pause_holds_while_the_user_is_still_talking():
             time.sleep(0.02)
         assert not [m for m in wire.quiet(0.05) if m["type"] == "resume"]
         send_silence(ws, stt, 0.4)
+        stt.emit(finalized())  # Deepgram's answer to the Finalize that silence sends: no words in the murmur
         wire.until("resume", turn=2, timeout=2)
     finally:
         session.__exit__(None, None, None)
@@ -1339,7 +1346,87 @@ def test_a_pause_holds_through_the_gaps_between_words():
             send_audio(ws, stt, QUIET, 0.16, pace=True)
         assert not [m for m in wire.quiet(0.05) if m["type"] == "resume"]
         send_silence(ws, stt, 0.6)
+        stt.emit(finalized())  # Deepgram's answer to the Finalize that silence sends: no words in the murmur
         wire.until("resume", turn=2, timeout=2)
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_a_pause_waits_for_the_words_of_speech_that_has_stopped():
+    # The browser sample (2026-12-09 and 12-19): the page paused Wren for "scheduled for Thursday", the voice
+    # stopped, and the server resumed before Nova-3's words came, then dropped them as the room's.
+    chat = FakeChat([OPENING, TWO_LINES, ["Thursday, got it."]])
+    session, ws, wire, ready, stt, rt = speaking_session(chat, tuning=replace(FAST, playback_grace_s=8.0))
+    try:
+        speaking_turn_2(ws, wire)
+        ws.send_json({"type": "barge_in", "turn": 2, "seg": 0, "played_ms": 80, "onset_ms": 110})
+        send_audio(ws, stt, LOUD, 0.5, pace=True)  # "scheduled for Thursday"
+        send_silence(ws, stt, 0.4)
+        assert not [m for m in wire.quiet(0.6) if m["type"] == "resume"]  # quiet, past the window, no words yet
+        stt.emit(finalized("Scheduled for Thursday.", 0.0, 0.5))
+        wire.until("interrupt", turn=2, timeout=2)
+        user, _ = wire.until("user_turn", turn=3, timeout=2)
+        assert user["text"] == "Scheduled for Thursday."
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_a_pause_resumes_once_its_words_turn_out_to_be_a_backchannel():
+    chat = FakeChat([OPENING, TWO_LINES])
+    session, ws, wire, ready, stt, rt = speaking_session(chat, tuning=replace(FAST, playback_grace_s=8.0, pause_cap_s=5.0))
+    try:
+        speaking_turn_2(ws, wire)
+        ws.send_json({"type": "barge_in", "turn": 2, "seg": 0, "played_ms": 80, "onset_ms": 110})
+        send_audio(ws, stt, LOUD, 0.3, pace=True)
+        send_silence(ws, stt, 0.4)
+        assert not [m for m in wire.quiet(0.5) if m["type"] == "resume"]
+        stt.emit(finalized("Mm-hmm.", 0.0, 0.3))
+        resumed, seen = wire.until("resume", turn=2, timeout=0.5)  # with the words, long before the 5 s cap
+        assert not [m for m in seen if m["type"] == "interrupt"]
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_a_pause_whose_words_never_come_ends_at_the_cap():
+    chat = FakeChat([OPENING, TWO_LINES])
+    session, ws, wire, ready, stt, rt = speaking_session(chat, tuning=replace(FAST, playback_grace_s=8.0, pause_cap_s=1.5))
+    try:
+        speaking_turn_2(ws, wire)
+        ws.send_json({"type": "barge_in", "turn": 2, "seg": 0, "played_ms": 80, "onset_ms": 110})
+        paused_at = time.monotonic()
+        send_audio(ws, stt, LOUD, 0.3, pace=True)
+        send_silence(ws, stt, 0.4)
+        wire.until("resume", turn=2, timeout=2)
+        assert time.monotonic() - paused_at >= 1.4  # held to the cap: no final ever covered their voice
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_a_pause_stops_waiting_for_words_when_speech_to_text_hangs_up():
+    chat = FakeChat([OPENING, TWO_LINES])
+    session, ws, wire, ready, stt, rt = speaking_session(chat, tuning=replace(FAST, playback_grace_s=8.0, pause_cap_s=5.0))
+    try:
+        speaking_turn_2(ws, wire)
+        ws.send_json({"type": "barge_in", "turn": 2, "seg": 0, "played_ms": 80, "onset_ms": 110})
+        send_audio(ws, stt, LOUD, 0.3, pace=True)
+        send_silence(ws, stt, 0.4)
+        stt.emit(None)  # Deepgram hangs up before the words come, and this test allows no second connection
+        wire.until("resume", turn=2, timeout=1.5)  # once they're quiet, not at the 5 s cap
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_after_speech_to_text_reconnects_a_pause_doesnt_wait_for_the_old_streams_words():
+    chat = FakeChat([OPENING, TWO_LINES])
+    tuning = replace(FAST, playback_grace_s=8.0, pause_cap_s=5.0)
+    session, ws, wire, ready, connections, rt = reconnecting_session(chat, tuning=tuning)
+    try:
+        send_audio(ws, connections[0], LOUD, 0.3)  # their voice, which the old stream never finalized:
+        connections[0].emit(None)  # Deepgram hung up first
+        wire.until("voice", available=True, timeout=3)  # the retry, a second later
+        speaking_turn_2(ws, wire)
+        ws.send_json({"type": "barge_in", "turn": 2, "seg": 0, "played_ms": 80, "onset_ms": 110})
+        wire.until("resume", turn=2, timeout=1.5)  # no voice since the reconnect: the window, not the cap
     finally:
         session.__exit__(None, None, None)
 
@@ -1696,6 +1783,7 @@ def test_pauses_extend_the_playback_deadline():
             ws.send_bytes(LOUD)
             time.sleep(0.02)
         send_silence(ws, stt, 0.4)
+        stt.emit(finalized())  # Deepgram's answer to the Finalize that silence sends: no words in the murmur
         wire.until("resume", turn=2, timeout=3)
         assert not [m for m in wire.quiet(0.3) if m.get("outcome") == "complete"]  # the browser is still playing
         ws.send_json({"type": "playback", "turn": 2, "seg": 0, "event": "end"})

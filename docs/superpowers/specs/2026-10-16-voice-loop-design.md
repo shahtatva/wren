@@ -229,7 +229,7 @@ Design: [2026-11-06-room-noise-design.md](2026-11-06-room-noise-design.md). Plan
 - **While Wren speaks, only the page's pause lets words interrupt.** Other words are ignored, kept out of the owner's next turn, and logged with a reason but never their text. A crisis mention always gets through, pause or not.
 - **While Wren prepares a reply,** voice or words cancel it only with the owner's voice within the last 2 s. A cough doesn't.
 - **The server trusts its yardstick** for moments the owner is normally quiet in only after 3 s of them.
-- **A pause holds** only while the owner's voice continues, counting the gaps between words, and never past 2.5 s without words.
+- **A pause holds** while the owner's voice continues, counting the gaps between words, then until Nova-3's finals cover that voice, and never past 2.5 s without words.
 
 **Measured in the browser, with the fake mic.** The talk is the sample time-reversed, which sounds like speech, 12 dB under the sample's voice (`session_e2e.py --chatter 12`).
 
@@ -465,7 +465,7 @@ Each session is in one of four states:
 | paused | `barge_in` for the same reply again | Ignore it. The confirmation window keeps running from the first one |
 | speaking | The server hears words the client missed | Confirm as below. This is the backup path, slower than 300 ms |
 | paused | Confirmed: 2 or more words that aren't echo or a backchannel | Cancel the task, send `Clear` to Aura-2, send `interrupt`, trim Wren's turn to what played → listening |
-| paused | Not confirmed within the window (start at 1.2 s) | Send `resume` → speaking. The time spent paused extends the playback deadline |
+| paused | Not confirmed: at least 1.2 s in, once the owner is quiet and Nova-3's finals cover their voice, or at 2.5 s whatever the room | Send `resume` → speaking. The time spent paused extends the playback deadline |
 | speaking | `playback end` for the last segment | Save Wren's full turn → listening |
 | speaking | No `playback end` by the playback deadline: the audio's length, plus time spent paused, plus 3 s | Save Wren's full turn → listening |
 | any | `barge_in` for a reply the server isn't playing | Send `resume` for that turn, so the page never holds a pause nothing will end. The page acts on a `resume` only for the turn it paused. On each new `user_turn`, it drops leftover audio from earlier replies |
@@ -501,7 +501,7 @@ The adapter emits the same events a Flux adapter would, so trying Flux later is 
   - A transcript that mostly repeats what Wren just said counts as echo.
   - One made only of backchannels ("mm-hm", "yeah", "okay", "right") doesn't count either.
   - Both guards apply to every transcript heard while Wren talks, so echo can never become a user turn.
-  - A pause with no words ends once the owner's voice stops, or at 2.5 s, however noisy the room.
+  - A pause with no words ends once the owner's voice stops and Nova-3's finals cover it, or at 2.5 s, however noisy the room.
 - **Keep generating while paused.** Generation keeps running, so a false alarm resumes cleanly.
 - **Cancel on confirm.**
   1. Cancel the turn task, which closes the Groq stream.
