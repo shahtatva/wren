@@ -47,6 +47,7 @@ Built from the [end-of-turn plan](../plans/2026-12-19-end-of-turn.md) on branch 
 1. **What changed.**
    - The check-in gate after words that sound finished went from 0.8 s to 1.5 s.
    - A page pause now holds until Nova-3's finals cover the owner's voice, not only until they're quiet. It still ends at 2.5 s without words.
+   - During a pause, once the owner is quiet, the session sends `Finalize` itself if the silence detector hasn't. The final review found that steady room talk can keep the detector from ever hearing quiet. Without this, a cough over Wren in a café would have held Wren silent to the 2.5 s cap, where it used to end at 1.2 s.
 2. **Browser checks**, on servers from the branch with memory off. Runs 4 and 5 of the first batch don't count: the machine slept mid-batch and lost DNS. Runs 6 and 7 replaced them.
    - **`session_e2e.py --mode voice` with `sample.wav`, five valid runs.**
      - "The spoken sentence ends up as one answered turn" passed 5 of 5. On master it failed 3 of 3 (2026-12-19).

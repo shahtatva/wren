@@ -1431,6 +1431,24 @@ def test_after_speech_to_text_reconnects_a_pause_doesnt_wait_for_the_old_streams
         session.__exit__(None, None, None)
 
 
+def test_in_a_noisy_room_a_pause_asks_nova_3_for_the_words():
+    # Final review: steady room talk keeps the silence detector hearing speech, so it never sends Finalize, and the
+    # pause would wait for words until the cap. Once the owner is quiet, the session asks for them itself.
+    chat = FakeChat([OPENING, TWO_LINES], delay_before={0: 1.0})
+    session, ws, wire, stt = room_session(chat, playback_grace_s=8.0, pause_cap_s=5.0)
+    try:
+        speaking_turn_2(ws, wire)
+        ws.send_json({"type": "barge_in", "turn": 2, "seg": 0, "played_ms": 80, "onset_ms": 110})
+        asked = stt.finalized
+        send_audio(ws, stt, LOUD, 0.3, pace=True)  # a cough, close to the phone
+        send_audio(ws, stt, ROOM, 0.8, pace=True)  # and the room talks on
+        assert stt.finalized > asked
+        stt.emit(finalized())
+        wire.until("resume", turn=2, timeout=1.0)  # with the words, long before the 5 s cap
+    finally:
+        session.__exit__(None, None, None)
+
+
 def test_a_reconnect_keeps_what_the_room_sounded_like():
     connections: list[FakeStt] = []
 

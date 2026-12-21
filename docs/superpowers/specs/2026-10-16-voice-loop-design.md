@@ -483,7 +483,7 @@ Each session is in one of four states:
 
 How the policy decides:
 
-0. **Detect silence.** The energy detector in `voice/vad.py` watches the forwarded frames. After 300 ms of quiet it sends `Finalize`, and a final that comes back with `from_finalize` is a candidate end, like `speech_final`.
+0. **Detect silence.** The energy detector in `voice/vad.py` watches the forwarded frames. After 300 ms of quiet it sends `Finalize`, and a final that comes back with `from_finalize` is a candidate end, like `speech_final`. During a page pause, the session also sends `Finalize` once the owner's own voice has gone quiet, if the detector hasn't: steady room talk can keep the detector from ever hearing quiet, and the pause waits for the owner's words.
 1. **Collect.** Append each `is_final` result to a buffer, and treat `speech_final` as a candidate end of turn, as Deepgram recommends. A candidate end that arrives while the silence detector hears the owner's own voice again doesn't commit: it waits for the next final, or at most `utterance_end_wait_s` (1 s).
 2. **Think hold, by wording.** Wait a little before committing, longer when the words sound unfinished (`sounds_unfinished`: they end on a conjunction, preposition, article, filler or auxiliary, or trail off with a comma, dash or ellipsis): check-ins 0 and 0.8 s, mocks 0.6 and 1.2 s. None for a crisis or "stop listening". New words or resumed speech cancel it.
 3. **Backstop.** `UtteranceEnd` commits the turn when noise keeps `speech_final` from firing. Ignore it when `last_word_end` is -1. While the owner's voice is heard it waits at most `utterance_end_wait_s`.
