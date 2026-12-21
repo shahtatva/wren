@@ -40,6 +40,28 @@ Built from [plans/2026-12-10-listening-controls.md](../plans/2026-12-10-listenin
 6. With the mic on, ask "are you listening?". Wren says yes, truthfully.
 7. Afterwards, run `python -m app.tools.ttfa_report --session <that session's id>` from `voice/`, and record the pauses and the gate waits, so the timing values can be re-tuned.
 
+## Re-tune (2026-12-19)
+
+Built from the [end-of-turn plan](../plans/2026-12-19-end-of-turn.md) on branch `end-of-turn`. That plan's "Design decisions" has the evidence and the owner's calls.
+
+1. **What changed.**
+   - The check-in gate after words that sound finished went from 0.8 s to 1.5 s.
+   - A page pause now holds until Nova-3's finals cover the owner's voice, not only until they're quiet. It still ends at 2.5 s without words.
+2. **Browser checks**, on servers from the branch with memory off. Runs 4 and 5 of the first batch don't count: the machine slept mid-batch and lost DNS. Runs 6 and 7 replaced them.
+   - **`session_e2e.py --mode voice` with `sample.wav`, five valid runs.**
+     - "The spoken sentence ends up as one answered turn" passed 5 of 5. On master it failed 3 of 3 (2026-12-19).
+     - "Wren stayed quiet through the pauses" passed 5 of 5. Wren's voice started 1.97 to 2.11 s after the last word, and no run had a barge-in.
+     - "The whole sample is one answered turn" passed 3 of 5. In the other 2, Nova-3 heard "I have a" as "Our" (WER 30%). That's speech-to-text accuracy: each of those turns was still one line, with every later word in it.
+     - TTFA was 1,504 to 1,543 ms, with memory off, so nearly all of it is the gate.
+     - The fake mic's timing check ("the page heard the sample when expected") failed in runs 6 and 7, at 17.2 and 16.9 s against 14.7 ± 2 s. It has failed on and off since 2026-11-12, and it doesn't measure turn-taking.
+   - **The paused sample, two runs.** Every turn-taking check passed, with WER 0%, and Wren's voice started 1.64 to 1.72 s after the last word. Run 1 failed only the fake mic's timing check.
+   - **`--mode text`:** 25 of 25.
+   - **`voice_e2e.py`:** 8 of 8, including "pauses Wren fast" (209 ms) and "server confirms the interruption".
+   - **The server log** has no "ignored words while Wren spoke" in any run.
+3. **Deepgram's windows, probed directly.** A final returned after `Finalize` reaches exactly the audio sent: 4.50 s after speech, and 6.00 s after quiet only, as an empty final. So a pause's wait ends with Deepgram's answer to the session's `Finalize`.
+   - In the same probe, the spoken final's last word ended at 3.84 s, but its window ran to 4.45 s. That's why the wait reads the window's end (`Transcript.through`), not the last word's.
+4. **Not covered in the browser.** No run had a false barge-in, so a pause resuming after words that don't count wasn't seen live. The session tests cover it. The owner's next live check should include a cough while Wren talks: Wren should carry on well before 2.5 s.
+
 ## Why
 
 After a live session on 2026-12-10 the owner reported two problems with how Wren listens.
