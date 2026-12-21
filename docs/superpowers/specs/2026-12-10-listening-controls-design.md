@@ -59,6 +59,13 @@ Built from the [end-of-turn plan](../plans/2026-12-19-end-of-turn.md) on branch 
    - **`--mode text`:** 25 of 25.
    - **`voice_e2e.py`:** 8 of 8, including "pauses Wren fast" (209 ms) and "server confirms the interruption".
    - **The server log** has no "ignored words while Wren spoke" in any run.
+   - **After the final review's fix** (the pause sends its own `Finalize`):
+     - `voice_e2e.py` passed 8 of 8.
+     - A sixth spoken run passed every turn-taking check. Wren's voice started +2.02 s after the last word.
+     - Its words missed again: Nova-3 heard "Recruiter screening with Tolan", dropping "I have a".
+   - **Master (eafe73e), three spoken runs right after, on the same machine:**
+     - Nova-3 dropped "I have a" and heard "Tollin" in all 3. The misses at the start of the sample come from speech-to-text and the fake mic, not this branch.
+     - 2 of the 3 runs lost "scheduled for Thursday" entirely. That's the drop this branch fixes. The branch lost it in none of its six spoken runs.
 3. **Deepgram's windows, probed directly.** A final returned after `Finalize` reaches exactly the audio sent: 4.50 s after speech, and 6.00 s after quiet only, as an empty final. So a pause's wait ends with Deepgram's answer to the session's `Finalize`.
    - In the same probe, the spoken final's last word ended at 3.84 s, but its window ran to 4.45 s. That's why the wait reads the window's end (`Transcript.through`), not the last word's.
 4. **Not covered in the browser.** No run had a false barge-in, so a pause resuming after words that don't count wasn't seen live. The session tests cover it. The owner's next live check should include a cough while Wren talks: Wren should carry on well before 2.5 s.
