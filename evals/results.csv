@@ -37,3 +37,6 @@ date,commit,experiment,variant,change,recall_at_5,tokens_per_turn,stale_fact_rat
 2026-12-19T23:31:35Z,685f12e,E2,raw,live path searches with the message as said (the raw arm); the query rewrite is dropped from /turn (685f12e),1,134.5,0,233.2,983.2
 2026-12-19T23:31:35Z,685f12e,E2,rewrite,live path searches with the message as said (the raw arm); the query rewrite is dropped from /turn (685f12e),0.967,132.6,0.111,665.1,1065.9
 2026-12-19T23:31:35Z,685f12e,E2,hyde,live path searches with the message as said (the raw arm); the query rewrite is dropped from /turn (685f12e),0.967,131.9,0,572.1,786.0
+2026-12-31T18:06:13Z,5a5d4a5,E2,raw,"setup: first run on the local Docker database, not the hosted project; no memory code changed",1,134.5,0,206.2,955.8
+2026-12-31T18:06:13Z,5a5d4a5,E2,rewrite,"setup: first run on the local Docker database, not the hosted project; no memory code changed",0.967,132.8,0.111,645.7,1049.6
+2026-12-31T18:06:13Z,5a5d4a5,E2,hyde,"setup: first run on the local Docker database, not the hosted project; no memory code changed",0.967,131.9,0,563.9,771.1
