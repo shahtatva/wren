@@ -1,3 +1,6 @@
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -36,6 +39,63 @@ def test_missing_setting_names_the_variable(monkeypatch, no_env_file):
     monkeypatch.setenv("DATABASE_URL", "  ")
     with pytest.raises(config.MissingSetting, match="DATABASE_URL"):
         config.load_settings()
+
+
+@pytest.mark.parametrize(("url", "local"), [
+    ("postgresql://postgres:postgres@127.0.0.1:54322/postgres", True),
+    ("postgresql://p@localhost/postgres", True),
+    ("postgresql://p@[::1]:54322/postgres", True),
+    ("host=127.0.0.1 dbname=postgres", True),
+    ("postgresql://u:p@db.example.com:5432/postgres", False),
+    ("postgresql://u:p@127.0.0.1,db.example.com/postgres", False),
+    ("postgresql://u:p@localhost/postgres?hostaddr=203.0.113.7", False),
+    ("postgresql://u:p@localhost.example.com/postgres", False),
+    ("postgresql:///postgres", False),  # no host: PGHOST could send it anywhere
+    ("not a url", False),
+    ("", False),
+])
+def test_only_an_address_wholly_on_this_machine_is_local(url, local):
+    assert config.is_local_database(url) is local
+
+
+def test_a_remote_database_is_refused_unless_the_override_is_1(monkeypatch):
+    url = "postgresql://someone:hunter2@db.example.com/postgres"
+    for value in (None, "", "0", "yes"):
+        monkeypatch.delenv("WREN_ALLOW_REMOTE_DB", raising=False)
+        if value is not None:
+            monkeypatch.setenv("WREN_ALLOW_REMOTE_DB", value)
+        with pytest.raises(config.RemoteDatabase, match="The database tests") as refused:
+            config.require_local_database(url, "The database tests")
+        assert "hunter2" not in str(refused.value) and "db.example.com" not in str(refused.value)
+    monkeypatch.setenv("WREN_ALLOW_REMOTE_DB", "1")
+    config.require_local_database(url, "The database tests")
+
+
+def test_a_local_database_is_never_refused(monkeypatch):
+    monkeypatch.delenv("WREN_ALLOW_REMOTE_DB", raising=False)
+    config.require_local_database("postgresql://postgres:postgres@127.0.0.1:54322/postgres", "Evals")
+
+
+def test_refused_database_tests_never_print_the_address():
+    # pytest shows the arguments of the functions in a traceback, so a refusal must not have one.
+    env = {**os.environ, "WREN_DB_TESTS": "1", "DATABASE_URL": "postgresql://someone:hunter2@db.example.com/postgres"}
+    env.pop("WREN_ALLOW_REMOTE_DB", None)
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_store_db.py", "-k", "statement_timeout"],
+        cwd=Path(__file__).resolve().parents[1], env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert run.returncode == 1 and "The database tests only run on a database on this machine" in run.stdout
+    assert "hunter2" not in run.stdout + run.stderr
+
+
+def test_the_database_url_loads_with_no_other_key_set(monkeypatch, no_env_file):
+    for name in NAMES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DATABASE_URL", " postgresql://p@localhost/postgres ")
+    assert config.load_database_url() == "postgresql://p@localhost/postgres"
+    monkeypatch.setenv("DATABASE_URL", "  ")
+    with pytest.raises(config.MissingSetting, match="DATABASE_URL"):
+        config.load_database_url()
 
 
 def test_summary_model_is_optional(monkeypatch, no_env_file):

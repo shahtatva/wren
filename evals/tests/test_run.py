@@ -1,5 +1,6 @@
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -7,13 +8,15 @@ from evals import run
 from evals.evalset import load_eval_set
 
 FIXTURE = Path(__file__).parent / "fixtures" / "mini"
+LOCAL = SimpleNamespace(database_url="postgresql://postgres:postgres@127.0.0.1:54322/postgres")
 
 
 @pytest.fixture
 def harness(monkeypatch):
     appended = []
     monkeypatch.setattr(run, "load_eval_set", lambda: load_eval_set(FIXTURE))
-    monkeypatch.setattr(run, "load_settings", lambda: None)
+    monkeypatch.setattr(run, "load_settings", lambda: LOCAL)
+    monkeypatch.delenv("WREN_ALLOW_REMOTE_DB", raising=False)
     monkeypatch.setattr(run, "append_rows", lambda rows: appended.append(rows))
     return appended
 
@@ -35,6 +38,16 @@ def test_invalid_eval_set_runs_nothing(harness, monkeypatch):
     monkeypatch.setitem(run.RUNNERS, "E1", lambda evalset, settings, change: pytest.fail("ran on an invalid eval set"))
     assert run.main(["--experiment", "E1", "--change", "x"]) == 1
     assert harness == []
+
+
+def test_a_remote_database_runs_nothing(harness, monkeypatch, capsys):
+    # A run drops and rebuilds the evals schema, so it must never reach production by accident.
+    remote = SimpleNamespace(database_url="postgresql://someone:hunter2@db.example.com/postgres")
+    monkeypatch.setattr(run, "load_settings", lambda: remote)
+    monkeypatch.setitem(run.RUNNERS, "E1", lambda *args: pytest.fail("ran against a remote database"))
+    assert run.main(["--experiment", "E1", "--change", "x"]) == 1
+    out = capsys.readouterr().out
+    assert harness == [] and "WREN_ALLOW_REMOTE_DB" in out and "hunter2" not in out
 
 
 def test_failed_run_logs_nothing(harness, monkeypatch):

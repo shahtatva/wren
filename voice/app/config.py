@@ -5,13 +5,21 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
+import psycopg
 from dotenv import load_dotenv
+from psycopg.conninfo import conninfo_to_dict
 
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
 EMBED_DIM = 768  # fixed by the memories.embedding column
+LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+START_LOCAL_DATABASE = "Open Docker Desktop, then run `npx supabase@2.121.0 db start` from the repo root."
 
 
 class MissingSetting(RuntimeError):
+    pass
+
+
+class RemoteDatabase(RuntimeError):
     pass
 
 
@@ -37,6 +45,33 @@ def _require(name: str) -> str:
     if not value:
         raise MissingSetting(f"{name} is not set. Add it to voice/.env (see voice/.env.example).")
     return value
+
+
+def load_database_url() -> str:
+    """DATABASE_URL alone, for what needs the database and no API key."""
+    load_dotenv(ENV_FILE, override=False)
+    return _require("DATABASE_URL")
+
+
+def is_local_database(url: str) -> bool:
+    """Whether every host the address names is this machine. An address with no host isn't: PGHOST decides there."""
+    try:
+        info = conninfo_to_dict(url)
+    except psycopg.ProgrammingError:
+        return False
+    hosts = [host for key in ("host", "hostaddr") if info.get(key) for host in str(info[key]).split(",")]
+    return bool(info.get("host")) and all(host in LOCAL_HOSTS for host in hosts)
+
+
+def require_local_database(url: str, what: str) -> None:
+    """Stop `what` from running on a database that isn't on this machine, unless WREN_ALLOW_REMOTE_DB is 1.
+    The message never holds the address: it has a password in it."""
+    if is_local_database(url) or os.environ.get("WREN_ALLOW_REMOTE_DB", "").strip() == "1":
+        return
+    raise RemoteDatabase(
+        f"{what} only run on a database on this machine, and DATABASE_URL points somewhere else. {START_LOCAL_DATABASE} "
+        "To use the other database anyway, set WREN_ALLOW_REMOTE_DB=1."
+    )
 
 
 def load_settings() -> Settings:

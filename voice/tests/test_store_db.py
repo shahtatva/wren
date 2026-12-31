@@ -1,8 +1,9 @@
 """Database tests for the live path, run as `authenticated` so RLS applies.
 
-Each test applies the migrations (if the project doesn't have them yet) and creates its
+Each test applies the migrations (if the database doesn't have them yet) and creates its
 users inside one transaction that is always rolled back, so nothing is left behind.
-They talk to the dev project, so they only run with WREN_DB_TESTS=1.
+They run only with WREN_DB_TESTS=1, on the local database (npx supabase@2.121.0 db start):
+conftest.py refuses any other.
 """
 
 import asyncio
@@ -70,14 +71,13 @@ SAID = [{"id": "s:t01", "speaker": "wren", "text": "Hi, I'm Wren, an AI."}]  # a
 
 
 @pytest.fixture
-def db():
+def db(database_url):
     sys.path.insert(0, str(REPO))
     from evals.schema import split_statements
 
-    from app.config import load_settings
     from app.memory.store import connect
 
-    with connect(load_settings().database_url) as conn:
+    with connect(database_url) as conn:
         with conn.transaction(force_rollback=True):
             # Every migration the project hasn't recorded yet, so a branch's new migration is tested before it's
             # pushed. With no schema at all, that's every one of them.
@@ -151,11 +151,10 @@ def test_appending_the_same_turns_again_keeps_one_copy(db):
     assert [t["id"] for t in transcript] == ["s:t01", "s:t02", "s:t03"]
 
 
-def test_a_statement_timeout_cancels_a_slow_query():
-    from app.config import load_settings
+def test_a_statement_timeout_cancels_a_slow_query(database_url):
     from app.memory.store import connect
 
-    with connect(load_settings().database_url, statement_timeout_ms=200) as conn:
+    with connect(database_url, statement_timeout_ms=200) as conn:
         with pytest.raises(psycopg.errors.QueryCanceled):
             conn.execute("select pg_sleep(1)")
 
