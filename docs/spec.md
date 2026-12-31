@@ -1,40 +1,41 @@
 # Wren: MVP spec
 
-Draft, 2026-10-16 · Built from [concept.md](concept.md) · Architecture: [CLAUDE.md](../CLAUDE.md)
+Draft, 2026-10-16 · Revised 2026-12-31 to put the mock interview first ([design](superpowers/specs/2026-12-31-guided-mock-design.md)) · Built from [concept.md](concept.md) · Architecture: [CLAUDE.md](../CLAUDE.md)
 
 ## Problem
 
-Job seekers rehearse alone, with tools that forget them. Each mock interview starts from zero. Dates and feedback live somewhere else, and habits like rambling go uncaught. Logistics and feelings come up together. The builder has run a dozen-plus preps this fall.
+Job seekers practice alone. Their answers run long on context and short on impact, and nobody tells them. Tools that could tell them forget the last session, so each mock interview starts from zero.
 
 ## Users
 
-- **Primary:** user zero, the builder, targeting BDR and analyst roles.
+- **Primary:** people preparing for real interviews, starting with user zero, the builder, who is targeting BDR and analyst roles.
 - **Secondary:** a few consenting 18+ testers, friends who are also job hunting.
-- **Audience, not users:** hiring teams (Tolan first), who will judge the memory work.
+- **Audience, not users:** hiring teams, who read the write-up.
 
 ## Goals
 
-1. **Remembers:** Recall@5 ≥ 0.85, beating the transcript-chunk baseline (E1).
-2. **Feels live:** time to first audio p50 ≤ 1.0 s, p95 ≤ 1.5 s.
-3. **Gets used:** 15+ real sessions, with at most one "I already told you that" per 10 sessions.
-4. **Publishable:** E1–E3 rerun from one command into the write-up.
+1. **Practice happens:** three whole mocks a week.
+2. **Feedback people can trust:** Wren names the mistakes that are really there.
+3. **Feels live:** the reply is ready when Wren's wait ends in 90% of spoken turns.
+4. **Remembers:** Recall@5 ≥ 0.85, beating the transcript-chunk baseline (E1).
+5. **Publishable:** E1–E3 rerun from one command into the write-up.
 
-**Phasing:** memory and evals first, in text mode, then voice, following the concept's gates.
+**Phasing:** groundwork, a mock that knows the job, feedback you can trust, then practice that builds. The [design](superpowers/specs/2026-12-31-guided-mock-design.md) covers the first two.
 
 ## Non-goals
 
 - **Accounts for strangers, payments, app stores.** One user plus testers is enough.
-- **3D character, integrations, push, resume writing.** None of them test memory.
-- **Nightly compaction, E4–E5.** They need about 30 sessions of data first.
+- **3D character, integrations, push, resume writing.** None of them make practice or feedback better.
+- **On hold:** new companion features, more memory experiments, more turn-timing tuning.
 - **Speech-to-speech.** The cascade keeps control of the context every turn.
 
 ## MVP features and acceptance criteria
 
 1. **Voice with barge-in**
-   - [ ] Replies stream within the time-to-first-audio target, which is logged every turn.
+   - [ ] The reply is ready when Wren's wait ends in 90% of spoken turns. Time to first audio is logged every turn.
    - [ ] Barge-in stops playback in 300 ms, cancels the reply, keeps only what played.
    - [ ] Text mode uses the same `/turn` pipeline and takes over if the mic or connection fails.
-2. **Check-in and mock-interview modes**
+2. **Mock interviews, with check-ins around them**
    - [ ] A mock targets a pipeline company, with a persona fitted to its role and stage.
    - [ ] The user can step out to talk to Wren at any point.
    - [ ] Each mock ends in a debrief: what landed, what drifted, how it felt.
@@ -68,14 +69,14 @@ Job seekers rehearse alone, with tools that forget them. Each mock interview sta
 
 | Metric | Definition | Target |
 | --- | --- | --- |
-| **Recall@5** | Probes with a correct memory in the top 5 | ≥ 0.85 (stretch 0.90) |
-| **Time to first audio** | End of user turn → first audio byte sent | p50 ≤ 1.0 s, p95 ≤ 1.5 s |
-| Retrieval latency | User message → ranked results | p95 < 300 ms |
-| Correct use | LLM judge: reply used memory correctly | ≥ 0.80 |
+| **Whole mocks** | Mocks that reach the debrief, each week | 3 |
+| **Words per answer** | Median length of the user's answers in a mock | Set after the first five mocks |
+| **Feedback accuracy** | Planted mistakes that Wren names | Set in step 2 |
+| Reply ready | Spoken turns with `gate_wait_ms` above 0 | 90% |
+| Recall@5 | Probes with a correct memory in the top 5 | ≥ 0.85 (stretch 0.90) |
 | Stale-fact rate | Probes answered with a superseded fact | ≤ 5% |
-| "Already told you" | Moments per 10 real sessions | ≤ 1 |
 
-Check the first five after every memory change, and the last one weekly. Targets are hypotheses: revise them once, after the first eval run.
+Check the last two after every memory change, and the rest weekly.
 
 ## Open questions
 

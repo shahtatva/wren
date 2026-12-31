@@ -1,6 +1,6 @@
-# Wren: voice job-hunt companion
+# Wren: voice mock interviews for job seekers
 
-Wren is a voice-first companion for job seekers. It rehearses interviews out loud, remembers every story, company and piece of feedback, and notices how the user is holding up. It is a portfolio project, so **the memory system and its measured results matter more than features.**
+Wren is a voice-first mock interviewer for job seekers. It plays the interviewer out loud, then says what landed and what drifted, and it remembers every story, company and piece of feedback between sessions. **The mock interview is the main product.** Wren is also a portfolio piece that shows work with voice models and AI, so feedback, memory and speed get measured, not claimed.
 
 Full concept: `docs/concept.md` · Spec: `docs/spec.md` · Current sprint: `docs/sprints/`
 
@@ -9,7 +9,7 @@ Full concept: `docs/concept.md` · Spec: `docs/spec.md` · Current sprint: `docs
 - `web/`: Next.js (App Router, TypeScript, Tailwind), installable PWA. Deployed on Vercel.
 - `voice/`: FastAPI. Holds the WebSocket voice loop and the `/turn` logic. **Not deployed on Vercel**, because Vercel functions can't hold long-lived audio connections. It runs on a free container host instead.
 - `evals/`: Python eval harness. Results go in `evals/results.csv`.
-- `supabase/`: SQL migrations. Postgres with pgvector and full-text search.
+- `supabase/`: SQL migrations, plus the local database's config and seed. Postgres with pgvector and full-text search.
 - `docs/`: concept, spec, sprints, research, write-up, weekly log.
 
 ## Voice pipeline (cascade, not speech-to-speech)
@@ -55,6 +55,7 @@ Browser mic → WebSocket → Deepgram Nova-3 streaming speech-to-text → `/tur
 - Text mode must use the same pipeline as voice mode. Tests depend on it.
 - Log time-to-first-audio on every voice turn. Don't slow down the live path.
 - Row-level security stays on for every Supabase table.
+- Tests, evals and local runs use the database on this machine, never production.
 - Free tiers only. Ask before adding any paid service or new dependency with its own account.
 - Show a plan before large changes (new architecture, schema changes, the voice loop).
 
