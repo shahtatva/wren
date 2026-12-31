@@ -37,13 +37,19 @@ def results(transcript: str, words: list[tuple[float, float]], is_final=True, sp
 
 def test_parse_results_uses_last_word_end():
     event = parse_stt(results("Sprout moved my screen.", [(1.1, 1.4), (1.5, 2.9)], speech_final=True))
-    assert event == Transcript("Sprout moved my screen.", True, True, 1.1, 2.9)
+    assert event == Transcript("Sprout moved my screen.", True, True, 1.1, 2.9, through=3.5)
+
+
+def test_parse_results_report_where_their_window_ends():
+    with_words = parse_stt(results("Sprout moved my screen.", [(1.1, 1.4), (1.5, 2.9)]))
+    without = parse_stt(results("", [], is_final=True))
+    assert with_words.through == 3.5 and without.through == 3.5  # past the last word's end at 2.9
 
 
 def test_parse_marks_results_that_came_from_finalize():
     raw = json.loads(results("to Monday.", [(1.3, 2.1)]))
     raw["from_finalize"] = True
-    assert parse_stt(json.dumps(raw)) == Transcript("to Monday.", True, False, 1.3, 2.1, from_finalize=True)
+    assert parse_stt(json.dumps(raw)) == Transcript("to Monday.", True, False, 1.3, 2.1, from_finalize=True, through=3.5)
 
 
 def test_finalize_and_keep_alive_send_control_messages():
@@ -62,7 +68,7 @@ def test_finalize_and_keep_alive_send_control_messages():
 
 
 def test_parse_results_without_words_falls_back_to_the_window():
-    assert parse_stt(results("", [], is_final=True)) == Transcript("", True, False, 1.0, 3.5)
+    assert parse_stt(results("", [], is_final=True)) == Transcript("", True, False, 1.0, 3.5, through=3.5)
 
 
 def test_parse_speech_started_and_utterance_end():

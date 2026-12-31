@@ -21,6 +21,9 @@ class Transcript:
     start: float
     end: float  # end of the last word
     from_finalize: bool = False  # returned because the session sent Finalize at the end of speech
+    # Where the audio this result covers ends (Deepgram's start + duration), past any quiet after the last word. A
+    # final has transcribed everything before it. None, which only tests leave it as, means the end of the last word.
+    through: float | None = None
 
 
 @dataclass(frozen=True)

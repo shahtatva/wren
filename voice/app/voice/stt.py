@@ -64,11 +64,12 @@ def parse_stt(raw: str) -> SttEvent | None:
         return None
     best = alternatives[0]
     words = best.get("words") or []
+    window_start = float(data.get("start", 0.0))
+    window_end = window_start + float(data.get("duration", 0.0))
     if words:
         start, end = float(words[0]["start"]), float(words[-1]["end"])
     else:
-        start = float(data.get("start", 0.0))
-        end = start + float(data.get("duration", 0.0))
+        start, end = window_start, window_end
     return Transcript(
         best.get("transcript", ""),
         bool(data.get("is_final")),
@@ -76,6 +77,7 @@ def parse_stt(raw: str) -> SttEvent | None:
         start,
         end,
         from_finalize=bool(data.get("from_finalize")),
+        through=window_end,
     )
 
 

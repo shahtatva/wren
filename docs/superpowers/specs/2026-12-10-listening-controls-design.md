@@ -40,6 +40,36 @@ Built from [plans/2026-12-10-listening-controls.md](../plans/2026-12-10-listenin
 6. With the mic on, ask "are you listening?". Wren says yes, truthfully.
 7. Afterwards, run `python -m app.tools.ttfa_report --session <that session's id>` from `voice/`, and record the pauses and the gate waits, so the timing values can be re-tuned.
 
+## Re-tune (2026-12-19)
+
+Built from the [end-of-turn plan](../plans/2026-12-19-end-of-turn.md) on branch `end-of-turn`. That plan's "Design decisions" has the evidence and the owner's calls.
+
+1. **What changed.**
+   - The check-in gate after words that sound finished went from 0.8 s to 1.5 s.
+   - A page pause now holds until Nova-3's finals cover the owner's voice, not only until they're quiet. It still ends at 2.5 s without words.
+   - During a pause, once the owner is quiet, the session sends `Finalize` itself if the silence detector hasn't. The final review found that steady room talk can keep the detector from ever hearing quiet. Without this, a cough over Wren in a café would have held Wren silent to the 2.5 s cap, where it used to end at 1.2 s.
+2. **Browser checks**, on servers from the branch with memory off. Runs 4 and 5 of the first batch don't count: the machine slept mid-batch and lost DNS. Runs 6 and 7 replaced them.
+   - **`session_e2e.py --mode voice` with `sample.wav`, five valid runs.**
+     - "The spoken sentence ends up as one answered turn" passed 5 of 5. On master it failed 3 of 3 (2026-12-19).
+     - "Wren stayed quiet through the pauses" passed 5 of 5. Wren's voice started 1.97 to 2.11 s after the last word, and no run had a barge-in.
+     - "The whole sample is one answered turn" passed 3 of 5. In the other 2, Nova-3 heard "I have a" as "Our" (WER 30%). That's speech-to-text accuracy: each of those turns was still one line, with every later word in it.
+     - TTFA was 1,504 to 1,543 ms, with memory off, so nearly all of it is the gate.
+     - The fake mic's timing check ("the page heard the sample when expected") failed in runs 6 and 7, at 17.2 and 16.9 s against 14.7 ± 2 s. It has failed on and off since 2026-11-12, and it doesn't measure turn-taking.
+   - **The paused sample, two runs.** Every turn-taking check passed, with WER 0%, and Wren's voice started 1.64 to 1.72 s after the last word. Run 1 failed only the fake mic's timing check.
+   - **`--mode text`:** 25 of 25.
+   - **`voice_e2e.py`:** 8 of 8, including "pauses Wren fast" (209 ms) and "server confirms the interruption".
+   - **The server log** has no "ignored words while Wren spoke" in any run.
+   - **After the final review's fix** (the pause sends its own `Finalize`):
+     - `voice_e2e.py` passed 8 of 8.
+     - A sixth spoken run passed every turn-taking check. Wren's voice started +2.02 s after the last word.
+     - Its words missed again: Nova-3 heard "Recruiter screening with Tolan", dropping "I have a".
+   - **Master (eafe73e), three spoken runs right after, on the same machine:**
+     - Nova-3 dropped "I have a" and heard "Tollin" in all 3. The misses at the start of the sample come from speech-to-text and the fake mic, not this branch.
+     - 2 of the 3 runs lost "scheduled for Thursday" entirely. That's the drop this branch fixes. The branch lost it in none of its six spoken runs.
+3. **Deepgram's windows, probed directly.** A final returned after `Finalize` reaches exactly the audio sent: 4.50 s after speech, and 6.00 s after quiet only, as an empty final. So a pause's wait ends with Deepgram's answer to the session's `Finalize`.
+   - In the same probe, the spoken final's last word ended at 3.84 s, but its window ran to 4.45 s. That's why the wait reads the window's end (`Transcript.through`), not the last word's.
+4. **Not covered in the browser.** No run had a false barge-in, so a pause resuming after words that don't count wasn't seen live. The session tests cover it. The owner's next live check should include a cough while Wren talks: Wren should carry on well before 2.5 s.
+
 ## Why
 
 After a live session on 2026-12-10 the owner reported two problems with how Wren listens.
@@ -127,19 +157,19 @@ When the gate opens, the server sends `user_turn`, then any segments that are wa
 - **Ends in a comma, a dash or an ellipsis.**
 - **Is under four words** in a mock answer, outside the step-out phrases. "So the…" or "Well, I" isn't an answer.
 
-Nova-3's punctuation alone can't decide it. `smart_format` puts a period at a pause mid-sentence. Tonight it wrote "but it is not. Being received." and "evolving into few? Few years." The trailing word is the stronger sign. A wrong "finished" costs what today costs. A wrong "unfinished" costs at most 1.0 s (mock) or 1.2 s (check-in) on that one reply.
+Nova-3's punctuation alone can't decide it. `smart_format` puts a period at a pause mid-sentence. Tonight it wrote "but it is not. Being received." and "evolving into few? Few years." The trailing word is the stronger sign. A wrong "finished" costs what today costs. A wrong "unfinished" costs at most 1.0 s (mock) or 0.5 s (check-in) on that one reply.
 
 ### 3. The numbers
 
 | | Think hold (finished) | Think hold (unfinished) | Speaking gate (finished) | Speaking gate (unfinished) |
 | --- | --- | --- | --- | --- |
-| Check-in | 0 s | 0.8 s | 0.8 s | 2.0 s |
+| Check-in | 0 s | 0.8 s | 1.5 s | 2.0 s |
 | Mock | 0.6 s | 1.2 s | 2.0 s | 3.0 s |
 
 **Why these numbers.**
 - **Mock, finished: 2.0 s.** That's just above the 1.75 s at which the owner was talked over, and above the 1.1-1.75 s thinking pauses measured six times in one answer.
 - **Mock, unfinished: 3.0 s.** Mid-sentence, a thinking pause can run longer, and the cost lands only on words that sound unfinished.
-- **Check-in, finished: 0.8 s.** It keeps the spec's p50 target of 1.0 s reachable.
+- **Check-in, finished: 1.5 s** (0.8 s until 2026-12-19). The owner's 14 mid-turn pauses from 2026-12-11 to 12-19 ran a median of 1.33 s, and 12 of them were longer than 0.8 s. Wren now waits them out: 10 were 1.5 s or less. With the query rewrite gone, a reply with memory on is ready about 1.2 to 1.35 s after the last word, so most turns wait about 0.15 to 0.3 s more. 0.8 s had kept the spec's p50 target of 1.0 s reachable. That target is now the owner's call ([end-of-turn plan](../plans/2026-12-19-end-of-turn.md), "Left open").
 - **Check-in, unfinished: 2.0 s.** It covers the job description's mid-sentence pauses.
 - **Think holds:** set so the model still finishes before the gate. Mock pipeline is about 0.6 s: commit at about 0.4 s + 0.6 s hold + 0.6 s pipeline is about 1.6 s, before the 2.0 s gate. That cuts the cancelled calls a long answer causes.
 
@@ -152,6 +182,8 @@ Nova-3's punctuation alone can't decide it. `smart_format` puts a period at a pa
 | Check-in, unfinished-sounding pause | about 1.65 s, often talked over | about 2.4 s, and pauses up to 2 s are safe |
 | Mock, finished | about 1.75 s | 2.0 s (+0.25 s) |
 | Mock, unfinished-sounding pause | about 1.75 s, talked over | 3.0 s |
+
+Since 2026-12-19, a check-in that sounds finished waits 1.5 s, so Wren's voice starts about 1.5 s after the last word, with memory on or off.
 
 **Mocks get their own TTFA target.** p50 of at most 2.0 s and p95 of at most 3.0 s, because a patient interviewer is the point. The spec's 1.0 s / 1.5 s stays for check-ins (decision 2).
 
@@ -301,7 +333,7 @@ Each has a recommended default the plan uses.
 
 ## Risks
 
-- **A real finish that sounds unfinished** ("…that's what I'd bring to the team." is fine, but "…and that's it, so" isn't) waits the long gate once. That's the cost of a wrong guess: 1.2 s at most.
+- **A real finish that sounds unfinished** ("…that's what I'd bring to the team." is fine, but "…and that's it, so" isn't) waits the long gate once. That's the cost of a wrong guess: 1.0 s at most.
 - **The owner pauses longer than the gate.** Wren speaks, and the owner barges in as today. `pauses_ms` shows how often, and the numbers move.
 - **Groq's free tier.** The think holds cut cancelled calls, but a long, halting answer still costs some. The turn record shows them.
 - **A false mute in a short answer.** "Mute." as a one-word answer is unlikely in an interview. The whole-message rule and the crisis-first order limit it, and unmuting is one tap.

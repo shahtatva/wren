@@ -57,7 +57,10 @@ EMPTY_TEXT = "Tap Wren and say hi"  # the talk page before anyone has spoken
 ICONS = ("/icon/192", "/icon/512", "/apple-icon")  # drawn per request in dev, so a drawing error shows only here
 AUDIO_BYTES_PER_S = 48000  # 24 kHz mono linear16
 SPEECH = 0.01  # mic level that counts as the sample's voice; the fake room sits near 0.0005
-QUIET_AFTER_S = 0.8  # Wren's voice must not start sooner than this after the sample's last word: the check-in gate
+# Wren's voice must not start sooner than this after the sample's last word. The check-in gate after words that sound
+# finished is 1.5 s, and a reply that's ready waits for it, so Wren's voice lands right on it: the 0.2 s of slack is
+# for Nova-3's word timing and the page's own onset detection.
+QUIET_AFTER_S = 1.3
 
 # The header's status line, every time it changes, on the page's clock.
 STATUS_TRACE = """

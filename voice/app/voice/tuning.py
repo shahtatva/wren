@@ -23,16 +23,18 @@ class Tuning:
     # turn commits and Wren starts preparing its reply; the speaking gate delays when the reply may reach the
     # page, counted from the owner's last word. Both are longer when the words sound unfinished, and both are
     # longer in a mock, where a patient interviewer is the point. Re-tune them from the turns' pauses_ms.
+    # 2026-12-19: the owner's 14 mid-turn pauses ran a median 1.33 s. 0.8 s covered 2 of them, and 1.5 s covers 10.
     think_checkin_s: float = 0.0
     think_checkin_unfinished_s: float = 0.8
     think_mock_s: float = 0.6
     think_mock_unfinished_s: float = 1.2
-    speak_checkin_s: float = 0.8
+    speak_checkin_s: float = 1.5
     speak_checkin_unfinished_s: float = 2.0
     speak_mock_s: float = 2.0
     speak_mock_unfinished_s: float = 3.0
-    confirm_window_s: float = 1.2  # how long a paused barge-in waits for real words
-    pause_cap_s: float = 2.5  # a pause that gets no words ends by then, however noisy the room
+    confirm_window_s: float = 1.2  # the least a paused barge-in waits for real words
+    # A pause ends by then without words, however noisy the room, even if Nova-3's finals never came.
+    pause_cap_s: float = 2.5
     heard_you_s: float = 2.0  # words count as the owner's if their voice was heard this recently
     idle_s: float = 120.0  # close speech-to-text after this long without speech
     session_cap_s: float = 2700.0  # 45 minutes

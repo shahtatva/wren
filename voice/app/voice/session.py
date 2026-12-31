@@ -7,7 +7,9 @@ A session is in one of four states:
 - speaking: its audio has gone out
 - paused: the browser heard the user over Wren and paused playback
 
-Barge-in pauses fast in the browser and is confirmed here with real words. Echo of
+Barge-in pauses fast in the browser and is confirmed here with real words. A pause holds
+until the owner is quiet and Nova-3's finals cover their voice, since the words can come
+after the voice stops, but never past the cap without words. Echo of
 Wren's own words and backchannels resume playback instead. A crisis comes first: it
 gets through the echo tail, the backchannel filter and the need for the page's pause,
 unless it's Wren's own words heard back in Wren's order (_user_crisis). Speech while thinking
@@ -196,6 +198,10 @@ class VoiceSession:
         self.room = RoomTalk()
         self.you = ClearVoice()
         self.timeline = AudioTimeline()
+        # On the server clock, how far Nova-3's finals have transcribed the audio. A pause waits for the words of the
+        # owner's voice heard after it (_words_pending).
+        self._finals_at = 0.0
+        self._asked_at = 0.0  # when the session last sent Finalize, on the server clock
         self.state = "listening"
         self.reply: Reply | None = None
         self.stt: Stt | None = None
@@ -371,6 +377,7 @@ class VoiceSession:
             return
         self.stt = stt
         self.timeline.reset()
+        self._finals_at = clock.now()  # words for the old stream's audio will never come
         self.endpoint.clear()  # words held from the last stream end there: its clock is gone with it
         self.vad = EnergyVad(self.rt.tuning.vad_silence_ms)
         self._last_speech = self._last_audio = clock.now()
@@ -430,6 +437,11 @@ class VoiceSession:
         except Exception:
             return False  # the reader notices the closed stream
 
+    async def _finalize(self, stt: Stt) -> None:
+        """Ask Nova-3 for finals for all the audio sent so far, and note when."""
+        self._asked_at = clock.now()
+        await self._to_stt(stt, stt.finalize())
+
     def _room_only(self) -> bool:
         """The owner is normally quiet now: Wren is speaking, or preparing its opening."""
         reply = self.reply
@@ -458,6 +470,19 @@ class VoiceSession:
     def _heard_you(self, now: float) -> bool:
         """The owner's own voice was heard recently enough to be behind words arriving now."""
         return self.you.heard_within(now, self.rt.tuning.heard_you_s)
+
+    def _note_final(self, t: Transcript) -> None:
+        """Nova-3 has transcribed the audio up to where this final's window ends: move the mark there, on the server
+        clock. It never moves back."""
+        covered = self.timeline.arrival_of(t.through if t.through is not None else t.end)
+        if covered is not None and covered > self._finals_at:
+            self._finals_at = covered
+
+    def _words_pending(self) -> bool:
+        """The owner's voice was heard after the audio Nova-3 has finalized, so the words for it may still be on their
+        way. A pause waits for them, but not while speech-to-text is down: none can come."""
+        heard = self.you.last_at
+        return self.stt is not None and heard is not None and heard > self._finals_at
 
     async def _on_audio(self, pcm: bytes) -> None:
         if not self.mic_on or self.stt is None:
@@ -490,11 +515,13 @@ class VoiceSession:
             self.endpoint.speech_resumed()
         elif heard == "end":
             if (stt := self.stt) is not None:
-                await self._to_stt(stt, stt.finalize())
+                await self._finalize(stt)
             if self._prefix and not self.endpoint.has_words():
                 self._prefix_deadline = now + PREFIX_GRACE_S
 
     async def _on_stt(self, event: SttEvent) -> None:
+        if isinstance(event, Transcript) and event.is_final:
+            self._note_final(event)  # first, muted or not: words the filters below drop still end a pause's wait
         if not self.mic_on:
             # Muted: words Deepgram is still finishing from before the mute are dropped, except a crisis. It
             # lands about a second after it was said, so after a quick tap, and it must never be dropped.
@@ -972,7 +999,7 @@ class VoiceSession:
             self._muted_at = clock.now()
             await self._let_go_of_held_words()
             if (stt := self.stt) is not None:  # ask Deepgram for its finals now: a crisis among them gets through
-                await self._to_stt(stt, stt.finalize())
+                await self._finalize(stt)
         reply = self.reply
         if on and reply is not None and not reply.finished and reply.fixed is not None:
             await self._interrupt(reply)  # "I've stopped listening" mustn't go on once it isn't true
@@ -1008,13 +1035,19 @@ class VoiceSession:
         if reply is not None and reply.speak_at is not None and now >= reply.speak_at and not reply.shown:
             # In its own task: on a slow link the release can take a while, and the timers mustn't wait on it.
             self._spawn(self._release(reply))
-        # Resume a pause only once the user has gone quiet: Deepgram's words lag the audio,
-        # so someone still talking is still interrupting even before their words arrive. Only the
-        # owner's own voice holds a pause, not the room's talkers, and never past the cap without words.
+        # Resume a pause only once the user has gone quiet and Nova-3's finals cover their voice: Deepgram's words lag
+        # the audio, so someone still talking is still interrupting before their words arrive, and the words for
+        # speech that has stopped can still be on their way (_words_pending). Only the owner's own voice holds a
+        # pause, not the room's talkers, and never past the cap without words.
         paused_for = now - self._paused_at
+        quiet = not self.you.clear_within(now, tuning.vad_silence_ms / 1000)
+        if self.state == "paused" and quiet and self._words_pending() and self._asked_at < self.you.last_at:
+            # The silence detector sends Finalize when it hears quiet, but steady room talk can keep it from ever
+            # hearing any. Ask for the owner's words now, or the pause would wait for them until the cap.
+            await self._finalize(self.stt)
         if (
             self.state == "paused" and reply is not None and paused_for >= tuning.confirm_window_s
-            and (not self.you.clear_within(now, tuning.vad_silence_ms / 1000) or paused_for >= tuning.pause_cap_s)
+            and ((quiet and not self._words_pending()) or paused_for >= tuning.pause_cap_s)
         ):
             reply.paused_s += now - self._paused_at
             self.state, reply.pause, reply.timing.barge_in_ms = "speaking", None, None
