@@ -93,16 +93,17 @@ Voice server (FastAPI, run from `voice/`):
 - One-time setup: `python -m venv .venv`, then activate it (`.venv\Scripts\activate` on Windows, `source .venv/bin/activate` elsewhere), then `pip install -r requirements-dev.txt`
 - Run: `uvicorn app.main:app --reload` (health check: http://localhost:8000/health)
 - Tests: `pytest`
-- Database tests: `WREN_DB_TESTS=1 pytest`. They apply the migrations in a transaction and roll it back.
+- Database tests: `WREN_DB_TESTS=1 pytest`, with the local database running. They work in a transaction and roll it back, and refuse any database that isn't on this machine (`WREN_ALLOW_REMOTE_DB=1` overrides that).
 - Talk to Wren locally:
-  1. Set `WREN_DEV_USER_ID` in `voice/.env` to an `auth.users` id. It's accepted only from this machine.
-  2. Run this server and the web app, then open http://localhost:3000/talk.
+  1. Start the local database (see Database below). `voice/.env.example` already has its address and `WREN_DEV_USER_ID`, the made-up user from `supabase/seed.sql`. That id is accepted only from this machine.
+  2. Run this server and the web app, then open http://localhost:3000/talk. If the browser is signed in there, sign out once: that account exists only in production.
   3. The timing panel shows in dev, or with `?debug=1`.
 - Latency bench, with the server running: `python -m app.tools.bench --barge-in`
-- Time-to-first-audio report from `voice/logs/turns.jsonl`: `python -m app.tools.ttfa_report`
+- Time-to-first-audio report from `voice/logs/turns.jsonl`: `python -m app.tools.ttfa_report`. Add `--session <id> --production` to read one production session instead.
 - Check that no key reached the browser, after `npm run build`: `python -m app.tools.leak_check`
 - Audition Wren's voice: `python -m app.tools.voices`
-- Memory compaction: `python -m app.tools.compact` does a dry run. It asks Gemini what it would merge, writes nothing, and prints counts per user. `--show` also prints each proposed change with its memory text (refused where `CI` is set), and `--apply` writes the changes.
+- Production's database: `compact`, `extract_sessions` and `ttfa_report --session` use the local database unless given `--production`, which reads the address from `voice/.env.production` (git-ignored). Each one prints which database it used.
+- Memory compaction: `python -m app.tools.compact --production` does a dry run. It asks Gemini what it would merge, writes nothing, and prints counts per user. `--show` also prints each proposed change with its memory text (refused where `CI` is set), and `--apply` writes the changes.
   - It runs twice a week (Monday and Thursday nights) as `.github/workflows/compaction.yml`, only for users with a session in the last seven days, using the repo secrets `DATABASE_URL` and `GEMINI_API_KEY`.
   - A scheduled run stays a dry run until the repo variable `COMPACTION_APPLY` is `1`.
   - The repo is public, so its logs are counts only.
@@ -113,12 +114,15 @@ Evals (run from the repo root, with `voice/.venv` active):
 - One-time: `pip install -r evals/requirements.txt`
 - Check the eval set: `python -m evals.evalset` (add `--show-probes maya` to hand-check probes)
 - Generate missing transcripts: `python -m evals.generate` (`--model` picks another Gemini model)
-- Run an experiment: `python -m evals.run --experiment E1 --change "what changed and why"` (E1–E3; `--variant` runs a subset). Each run rebuilds the `evals` schema in the dev database and loads the eval set into it. API outputs are cached in `evals/.cache/`.
+- Run an experiment: `python -m evals.run --experiment E1 --change "what changed and why"` (E1–E3; `--variant` runs a subset). Each run rebuilds the `evals` schema in the local database and loads the eval set into it, and refuses any other database. API outputs are cached in `evals/.cache/`.
 - Tests: `pytest evals/tests` from the repo root, and `pytest` from `voice/`
 
 Database (Supabase CLI via npx, from the repo root):
 
+- Local database, with Docker Desktop open: `npx supabase@2.121.0 db start`. Stop it with `npx supabase@2.121.0 stop`, which keeps its data.
+  - After a new migration arrives: `npx supabase@2.121.0 migration up`.
+  - Start over: `npx supabase@2.121.0 db reset`. It deletes the local data, applies every migration, and makes the made-up user's interview upcoming again.
 - New migration: `npx supabase@2.121.0 migration new <name>`
-- Apply: `npx supabase@2.121.0 db push --db-url "$DATABASE_URL"`
+- Apply to production: `npx supabase@2.121.0 db push --db-url "<the address in voice/.env.production>"`. Never add `--include-seed`: that's the made-up user.
 
 Env: copy `web/.env.example` to `web/.env.local` and `voice/.env.example` to `voice/.env`.

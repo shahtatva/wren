@@ -186,6 +186,22 @@ def test_leak_check_main_says_how_much_it_scanned(tmp_path, monkeypatch, capsys)
     assert "scanned 1 file in" in out and str(tmp_path) in out  # a scan of nothing would pass every key
 
 
+def test_leak_check_looks_for_productions_address_not_the_local_one(tmp_path, monkeypatch, capsys):
+    from app import config
+    from app.tools import leak_check
+
+    (tmp_path / "static").mkdir()
+    (tmp_path / "static" / "a.js").write_text("postgresql://u:pw@db.example.com/postgres", encoding="utf-8")
+    monkeypatch.setattr(leak_check, "BUILD", tmp_path)
+    addresses = {
+        config.ENV_FILE: {"DATABASE_URL": "postgresql://postgres:postgres@127.0.0.1:54322/postgres"},
+        config.PRODUCTION_ENV_FILE: {"DATABASE_URL": "postgresql://u:pw@db.example.com/postgres"},
+    }
+    monkeypatch.setattr(leak_check, "dotenv_values", addresses.__getitem__)
+    assert leak_check.main() == 1
+    assert "FAIL  DATABASE_URL" in capsys.readouterr().out
+
+
 def test_check_flags_what_reads_badly_aloud():
     assert set(check("Great question! You did 3 things. Want to try? Or not?")) >= {"filler", "digits", "two questions"}
     assert check("Lead with the result. Want to try it again?") == []
@@ -698,7 +714,7 @@ def test_compact_show_lists_follow_ups(capsys, monkeypatch):
     assert "follow-up: Velloway Analytics (2026-11-10)" in out and "settled: Corvid Labs (2026-11-10)" in out
 
 
-def test_a_run_compacts_only_users_active_in_the_last_week(monkeypatch):
+def test_a_run_compacts_only_users_active_in_the_last_week(monkeypatch, capsys):
     import contextlib
     from datetime import datetime, timedelta, timezone
 
@@ -711,5 +727,77 @@ def test_a_run_compacts_only_users_active_in_the_last_week(monkeypatch):
     monkeypatch.setattr(store, "compaction_users", lambda conn, active_since=None, schema="public": asked.append(active_since) or [])
     before = datetime.now(timezone.utc)
     assert tool.run_all(False) == []
+    assert "database: remote" in capsys.readouterr().out  # "db" isn't an address on this machine
     (since,) = asked
     assert before - timedelta(days=7, seconds=5) <= since <= datetime.now(timezone.utc) - timedelta(days=7)
+
+
+# ---------- --production: the tools that can read the production database, only when asked ----------
+
+
+def _spy_on_production(monkeypatch, tool) -> list[str]:
+    events = []
+    monkeypatch.setattr(tool, "use_production_database", lambda: events.append("production"))
+    return events
+
+
+@pytest.mark.parametrize(("flags", "expected"), [([], ["work"]), (["--production"], ["production", "work"])])
+def test_compact_uses_production_only_when_asked(monkeypatch, flags, expected):
+    from app.tools import compact as tool
+
+    events = _spy_on_production(monkeypatch, tool)
+    assert tool.main(flags, run=lambda apply: events.append("work") or []) == 0
+    assert events == expected
+
+
+@pytest.mark.parametrize(("flags", "expected"), [([], ["work"]), (["--production"], ["production", "work"])])
+def test_extract_sessions_uses_production_only_when_asked(monkeypatch, capsys, flags, expected):
+    events = _spy_on_production(monkeypatch, extract_sessions)
+    job, _, _ = _job_waiting_on_one_session()
+    settings = types.SimpleNamespace(database_url="postgresql://u:pw@db.example.com/postgres")
+    monkeypatch.setattr(extract_sessions, "load_settings", lambda: events.append("work") or settings)
+    monkeypatch.setattr(extract_sessions, "ExtractionJob", types.SimpleNamespace(build=lambda settings, tuning: job))
+    assert extract_sessions.main(["--dry-run", *flags]) == 0
+    out = capsys.readouterr().out
+    assert events == expected
+    assert "database: remote" in out and "pw" not in out  # so a run without --production can't pass for one with it
+
+
+@pytest.mark.parametrize(("flags", "expected"), [([], ["work"]), (["--production"], ["production", "work"])])
+def test_ttfa_report_uses_production_only_when_asked(monkeypatch, flags, expected):
+    from app.tools import ttfa_report
+
+    events = _spy_on_production(monkeypatch, ttfa_report)
+    monkeypatch.setattr(ttfa_report, "load_session", lambda session: events.append("work") or [])
+    assert ttfa_report.main(["--session", "aff96a67", *flags]) == 0
+    assert events == expected
+
+
+def test_ttfa_report_wants_a_session_with_production(monkeypatch, capsys):
+    from app.tools import ttfa_report
+
+    events = _spy_on_production(monkeypatch, ttfa_report)
+    with pytest.raises(SystemExit) as stopped:
+        ttfa_report.main(["--production"])  # the turn log is a file on this machine, not a database
+    assert stopped.value.code == 2 and events == [] and "--session" in capsys.readouterr().err
+
+
+def test_a_session_report_says_which_database_it_read_and_never_its_address(monkeypatch, capsys):
+    import psycopg
+
+    from app import config
+    from app.tools import ttfa_report
+
+    def refuse(url):
+        raise psycopg.OperationalError(f"connection to {url} failed")
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:pw@db.example.com/postgres")
+    monkeypatch.setattr(psycopg, "connect", refuse)
+    with pytest.raises(SystemExit, match="Couldn't read the session: OperationalError"):
+        ttfa_report.load_session("aff96a67")
+    out = capsys.readouterr().out
+    assert "database: remote" in out and "pw" not in out
+    monkeypatch.setattr(config, "ENV_FILE", config.ENV_FILE.with_name("does-not-exist.env"))
+    monkeypatch.delenv("DATABASE_URL")
+    with pytest.raises(SystemExit, match="DATABASE_URL is not set"):
+        ttfa_report.load_session("aff96a67")

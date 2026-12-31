@@ -6,10 +6,11 @@ from pathlib import Path
 from uuid import UUID
 
 import psycopg
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 from psycopg.conninfo import conninfo_to_dict
 
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
+PRODUCTION_ENV_FILE = ENV_FILE.with_name(".env.production")  # one line, DATABASE_URL. Only --production reads it
 EMBED_DIM = 768  # fixed by the memories.embedding column
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 START_LOCAL_DATABASE = "Open Docker Desktop, then run `npx supabase@2.121.0 db start` from the repo root."
@@ -35,8 +36,8 @@ class Settings:
     supabase_secret_key: str
     gemini_summary_model: str = ""  # the session summary's model. Empty: gemini_flash_model
     gemini_compact_model: str = ""  # nightly compaction's model. Empty: gemini_flash_model
-    # Run session-end extraction in this server. Off unless WREN_EXTRACT_SESSIONS=1: a local server shares the
-    # production database, and would extract real sessions (and test sessions) with whatever code is checked out.
+    # Run session-end extraction in this server. Off unless WREN_EXTRACT_SESSIONS=1: a local server would spend the
+    # live app's 20 Flash calls a day on test sessions.
     extract_sessions: bool = False
 
 
@@ -51,6 +52,20 @@ def load_database_url() -> str:
     """DATABASE_URL alone, for what needs the database and no API key."""
     load_dotenv(ENV_FILE, override=False)
     return _require("DATABASE_URL")
+
+
+def use_production_database() -> None:
+    """Point this process at production, for a tool that was given --production. Takes DATABASE_URL from
+    voice/.env.production, and nothing else from it. Without one it stops: falling back would read the wrong database."""
+    url = (dotenv_values(PRODUCTION_ENV_FILE).get("DATABASE_URL") or "").strip()
+    if not url:
+        raise MissingSetting("DATABASE_URL is not set in voice/.env.production (see voice/.env.example).")
+    os.environ["DATABASE_URL"] = url
+
+
+def describe_database(url: str) -> str:
+    """Which database a tool is about to use, without its address."""
+    return "database: this machine" if is_local_database(url) else "database: remote"
 
 
 def is_local_database(url: str) -> bool:

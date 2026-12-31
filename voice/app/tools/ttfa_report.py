@@ -1,4 +1,4 @@
-"""Time-to-first-audio report: python -m app.tools.ttfa_report [path] [--session <id>]
+"""Time-to-first-audio report: python -m app.tools.ttfa_report [path] [--session <id> [--production]]
 
 Reads the per-turn records the voice server appends to voice/logs/turns.jsonl and prints
 p50/p95 by mode, with the median of each stage, so a slow number says where the time
@@ -8,16 +8,17 @@ It also reports the owner's thinking pauses: how long they were quiet before goi
 time a turn had committed and they resumed (pauses_ms). The speaking gates are tuned from them.
 
 --session reads one session's turn records from the database instead (sessions.transcript,
-in a read-only transaction), so a production session can be read back: Render's logs can't.
+in a read-only transaction). With --production it's the production database
+(voice/.env.production), so a production session can be read back: Render's logs can't.
 """
 
 import argparse
 import json
 import math
-import os
 import sys
 from pathlib import Path
 
+from app.config import MissingSetting, describe_database, load_database_url, use_production_database
 from app.runtime import LOG_DIR
 
 # gate_wait_ms: how long a ready reply waited at the speaking gate (0 when the pipeline was slower than it)
@@ -77,14 +78,12 @@ def load_session(session: str) -> list[dict]:
     """One session's turn records, read from the database in a read-only transaction. `session` is its id,
     or the start of it, as the debug panel shows."""
     import psycopg
-    from dotenv import load_dotenv
 
-    from app.config import ENV_FILE
-
-    load_dotenv(ENV_FILE, override=False)
-    url = os.environ.get("DATABASE_URL", "").strip()
-    if not url:
-        raise SystemExit("DATABASE_URL is not set. Add it to voice/.env (see voice/.env.example).")
+    try:
+        url = load_database_url()
+    except MissingSetting as e:
+        raise SystemExit(str(e)) from None
+    print(describe_database(url))
     try:
         with psycopg.connect(url) as conn:
             conn.read_only = True
@@ -102,7 +101,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Report time to first audio from the voice server's turn log.")
     parser.add_argument("path", nargs="?", type=Path, default=LOG_DIR / "turns.jsonl")
     parser.add_argument("--session", help="read this session's turns from the database instead (its id, or the start of it)")
+    parser.add_argument("--production", action="store_true", help="with --session: the production database (voice/.env.production)")
     args = parser.parse_args(argv)
+    if args.production:
+        if not args.session:
+            parser.error("--production goes with --session: without one, this reads the turn log on this machine")
+        use_production_database()
     records = load_session(args.session) if args.session else load_records(args.path)
     source = f"session {args.session}" if args.session else str(args.path)
     rows = summarize(records)

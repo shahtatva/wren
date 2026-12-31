@@ -1,8 +1,9 @@
-"""Memory compaction, against the database in voice/.env (or the environment, on GitHub Actions).
+"""Memory compaction, against the database in the environment (GitHub Actions) or voice/.env (this machine's).
 
     python -m app.tools.compact            # dry run: asks Gemini what it would merge, writes nothing, prints counts
     python -m app.tools.compact --show     # dry run that also prints each proposed change with its text
     python -m app.tools.compact --apply    # writes
+    python -m app.tools.compact --production ...    # the production database, from voice/.env.production
 
 Design: docs/superpowers/specs/2026-12-12-compaction-design.md. .github/workflows/compaction.yml runs it twice a
 week, for users who used Wren in the last seven days, where the logs are public: the output is counts only. Users are numbered in the order they run, never named or
@@ -17,7 +18,7 @@ import os
 from collections.abc import Callable
 from datetime import datetime, timezone
 
-from app.config import load_job_settings
+from app.config import describe_database, load_job_settings, use_production_database
 from app.memory import store
 from app.memory.compact import ACTIVE_WITHIN, Plan, UserReport, compact_user, judge
 from app.memory.embed import embed_texts
@@ -33,6 +34,7 @@ def run_all(apply: bool) -> list[Result]:
     """Compact every user with memories or interviews who used Wren in the last ACTIVE_WITHIN. A user that fails is
     recorded as its exception, and nothing of theirs is written: the write is one transaction, and it comes last."""
     settings, tuning, now = load_job_settings(), Tuning(), datetime.now(timezone.utc)
+    print(describe_database(settings.database_url))
     results: list[Result] = []
     with store.connect(settings.database_url, statement_timeout_ms=STATEMENT_TIMEOUT_MS) as conn:
         for user_id in store.compaction_users(conn, active_since=now - ACTIVE_WITHIN):
@@ -74,10 +76,13 @@ def main(argv: list[str] | None = None, run: Run | None = None) -> int:
     parser = argparse.ArgumentParser(description="Compact every user's memories. A dry run unless --apply.")
     parser.add_argument("--apply", action="store_true", help="Write the changes. Without it, nothing is written.")
     parser.add_argument("--show", action="store_true", help="Also print each proposed change with its memory text.")
+    parser.add_argument("--production", action="store_true", help="Use the production database (voice/.env.production).")
     args = parser.parse_args(argv)
     if args.show and os.environ.get("CI"):
         print("--show prints memory text, so it's refused where CI is set: those logs can be public.")
         return 2
+    if args.production:
+        use_production_database()
     logging.getLogger("httpx").setLevel(logging.WARNING)  # request lines carry no text, but keep the log to counts
     try:
         results = (run or run_all)(args.apply)
