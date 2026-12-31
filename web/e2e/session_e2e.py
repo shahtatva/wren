@@ -577,8 +577,8 @@ def voice_session(p, args) -> Report:
         r.check("spoken turn: time to first audio is logged with its breakdown", metrics.get("input") == "voice" and ttfa is not None,
                 f"TTFA {ttfa} ms = end of speech to turn {metrics.get('endpoint_ms')} + retrieval {metrics.get('retrieval_ms')} "
                 f"+ LLM first token {metrics.get('llm_ttft_ms')} + first segment {metrics.get('segment_ms')} + TTS first byte {metrics.get('tts_ttfb_ms')} ms")
-        if ttfa is not None and ttfa > 1500:
-            r.note(f"TTFA {ttfa} ms is over the spec's 1,500 ms p95 target (one turn, so not a percentile).")
+        if metrics.get("gate_wait_ms") == 0:
+            r.note("The reply wasn't ready when Wren's wait ended. The spec's target is 90% of spoken turns.")
         panel = page.locator('aside[aria-label="Voice timing"]').inner_text()
         r.check("debug panel shows that TTFA", ttfa is not None and f"{ttfa:,} ms" in panel, " | ".join(panel.split("\n")[:2]))
 

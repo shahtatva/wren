@@ -30,7 +30,7 @@ from websockets.asyncio.client import connect
 
 from app.config import allowed_origins, load_voice_settings
 from app.runtime import LOG_DIR
-from app.tools.ttfa_report import percentile
+from app.tools.ttfa_report import percentile, ready_share
 
 FRAME_BYTES = 640  # 20 ms of 16 kHz mono linear16
 PROMPTS = [
@@ -206,7 +206,9 @@ def report(results: list[dict], path: Path) -> None:
             extra += f"  (SPLIT into {r['splits'] + 1} turns)"
         print(f"{r['prompt'][:45]:<46}" + "".join(f"{'-' if c is None else c:>7}" for c in cells[:2]) + "".join(f"{'-' if c is None else c:>6}" for c in cells[2:]) + f"  {r['outcome']} / {extra}")
     ttfa = [r["ttfa_ms"] for r in results if r.get("ttfa_ms") is not None]
-    print(f"\nTTFA over {len(ttfa)} voice turns: p50 {percentile(ttfa, 50)} ms, p95 {percentile(ttfa, 95)} ms (targets: 1000 / 1500)")
+    print(f"\nTTFA over {len(ttfa)} voice turns: p50 {percentile(ttfa, 50)} ms, p95 {percentile(ttfa, 95)} ms")
+    ready = ready_share(results)
+    print(f"Reply ready when Wren's wait ended: {'-' if ready is None else f'{ready}%'} of turns (target: 90%)")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(results, indent=2), encoding="utf-8")
     print(f"Saved {path}")

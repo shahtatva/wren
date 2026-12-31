@@ -18,8 +18,6 @@ from app.voice import clock
 
 logger = logging.getLogger(__name__)
 
-TTFA_WARN_MS = 1500  # the spec's p95 target
-
 
 def _ms(start: float | None, end: float | None) -> int | None:
     if start is None or end is None:
@@ -111,8 +109,8 @@ class TurnTiming:
 
 def log_turn(session_id: str, timing: TurnTiming) -> None:
     r = timing.record()
-    ttfa = r["ttfa_ms"]
-    level = logging.WARNING if ttfa is not None and ttfa > TTFA_WARN_MS else logging.INFO
+    # 0 means the reply wasn't ready when Wren's wait ended, which is what the spec's speed target counts.
+    level = logging.WARNING if r["gate_wait_ms"] == 0 else logging.INFO
 
     def v(key: str) -> object:
         return "-" if r[key] is None else r[key]

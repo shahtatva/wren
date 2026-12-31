@@ -45,6 +45,12 @@ def load_records(path: Path) -> list[dict]:
     return records
 
 
+def ready_share(records: list[dict]) -> int | None:
+    """The spec's speed target, as a percentage: turns whose reply was ready when Wren's chosen wait ended."""
+    waits = [r["gate_wait_ms"] for r in records if r.get("gate_wait_ms") is not None]
+    return round(100 * sum(wait > 0 for wait in waits) / len(waits)) if waits else None
+
+
 def summarize(records: list[dict]) -> list[dict]:
     groups: dict[str, list[dict]] = {}
     for record in records:
@@ -58,6 +64,7 @@ def summarize(records: list[dict]) -> list[dict]:
         row = {"group": group, "turns": len(turns), "ttfa_p50": percentile(ttfa, 50), "ttfa_p95": percentile(ttfa, 95)}
         for stage in STAGES:
             row[stage.removesuffix("_ms") + "_p50"] = percentile([t[stage] for t in turns if t.get(stage) is not None], 50)
+        row["ready_pct"] = ready_share(turns)
         rows.append(row)
     return rows
 
@@ -118,14 +125,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     print(
         f"{'group':<16}{'turns':>6}{'ttfa p50':>10}{'ttfa p95':>10}{'endpoint':>10}{'retrieval':>11}{'llm ttft':>10}"
-        f"{'tts ttfb':>10}{'gate wait':>11}"
+        f"{'tts ttfb':>10}{'gate wait':>11}{'ready':>8}"
     )
     for r in rows:
         cells = [r["ttfa_p50"], r["ttfa_p95"], r["endpoint_p50"], r["retrieval_p50"], r["llm_ttft_p50"], r["tts_ttfb_p50"]]
         last = "-" if r["gate_wait_p50"] is None else r["gate_wait_p50"]
-        print(f"{r['group']:<16}{r['turns']:>6}" + "".join(f"{'-' if c is None else c:>10}" for c in cells) + f"{last:>11}")
+        ready = "-" if r["ready_pct"] is None else f"{r['ready_pct']}%"
+        print(f"{r['group']:<16}{r['turns']:>6}" + "".join(f"{'-' if c is None else c:>10}" for c in cells) + f"{last:>11}{ready:>8}")
     print(
-        "Targets (docs/spec.md): check-ins ttfa p50 <= 1000 ms, p95 <= 1500 ms; mocks p50 <= 2000 ms, p95 <= 3000 ms. "
+        "Target (docs/spec.md): the reply is ready when Wren's wait ends (gate wait above 0) in 90% of spoken turns. "
         "Stage columns are medians."
     )
     return 0

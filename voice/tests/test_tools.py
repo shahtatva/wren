@@ -15,7 +15,7 @@ from app.tools.samples import (
     RAMBLE, SAMPLE_NOW, SCENARIOS, TZ, SampleReply, Scenario, check, maya, run_scenario,
 )
 from app.tools.samples import summarize as summarize_replies
-from app.tools.ttfa_report import load_records, pause_summary, percentile, summarize
+from app.tools.ttfa_report import load_records, pause_summary, percentile, ready_share, summarize
 from app.turn import CRISIS_LINE, INTERVIEW_START
 from app.voice.tuning import Tuning
 from app.voice.vad import rms
@@ -66,8 +66,31 @@ def test_summary_reports_how_long_ready_replies_waited_at_the_gate():
         {"mode": "checkin", "input": "voice", "ttfa_ms": 1300},
     ]
     rows = {row["group"]: row for row in summarize(records)}
-    assert rows["mock voice"]["gate_wait_p50"] == 900
-    assert rows["checkin voice"]["gate_wait_p50"] is None
+    assert rows["mock voice"]["gate_wait_p50"] == 900 and rows["mock voice"]["ready_pct"] == 67
+    assert rows["checkin voice"]["gate_wait_p50"] is None and rows["checkin voice"]["ready_pct"] is None
+
+
+def test_ready_share_counts_replies_that_were_ready_when_the_wait_ended():
+    assert ready_share([{"gate_wait_ms": 900}, {"gate_wait_ms": 1}, {"gate_wait_ms": 0}, {"gate_wait_ms": None}, {}]) == 67
+    assert ready_share([{"gate_wait_ms": None}, {}]) is None
+
+
+def test_the_reports_print_the_ready_share_and_its_target(tmp_path, capsys):
+    from app.tools import bench, ttfa_report
+
+    turns = [{"mode": "mock", "input": "voice", "ttfa_ms": 2050, "gate_wait_ms": wait} for wait in (900, 0)]
+    log = tmp_path / "turns.jsonl"
+    log.write_text("\n".join(json.dumps(t) for t in turns), encoding="utf-8")
+    assert ttfa_report.main([str(log)]) == 0
+    out = capsys.readouterr().out
+    assert "ready" in out and "50%" in out
+    assert out.rstrip().endswith(
+        "Target (docs/spec.md): the reply is ready when Wren's wait ends (gate wait above 0) in 90% of spoken turns. "
+        "Stage columns are medians."
+    )
+    bench.report([{"prompt": "hi", "outcome": "complete", **t} for t in turns], tmp_path / "bench.json")
+    out = capsys.readouterr().out
+    assert "ready when Wren's wait ended: 50% of turns (target: 90%)" in out and "1000 / 1500" not in out
 
 
 def test_pause_summary():

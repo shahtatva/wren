@@ -54,13 +54,14 @@ def test_record_of_a_turn_without_audio_has_no_ttfa():
     assert record["ttfa_ms"] is None and record["first_audio_at"] is None and record["committed_at"]
 
 
-def test_log_line_warns_over_1500ms(caplog):
+def test_log_line_warns_when_the_reply_was_late(caplog):
+    # Late means it wasn't ready when Wren's wait ended. A long wait on purpose (1.5 s or more) isn't late.
     caplog.set_level(logging.INFO, logger="app.voice.metrics")
-    log_turn("s-1", voice_turn(ttfa_s=0.9))
-    log_turn("s-1", voice_turn(ttfa_s=1.6))
-    fast, slow = [r for r in caplog.records if r.name == "app.voice.metrics"]
-    assert fast.levelno == logging.INFO and slow.levelno == logging.WARNING
-    message = slow.getMessage()
+    for wait in (300, None, 0):  # ready early, no wait to measure, not ready in time
+        log_turn("s-1", replace(voice_turn(ttfa_s=1.6), gate_wait_ms=wait))
+    records = [r for r in caplog.records if r.name == "app.voice.metrics"]
+    assert [r.levelno for r in records] == [logging.INFO, logging.INFO, logging.WARNING]
+    message = records[-1].getMessage()
     for field in ("session=s-1", "turn=4", "ttfa_ms=1600", "speech_end_at=", "first_token_at=", "first_audio_at=", "outcome=complete"):
         assert field in message
 
