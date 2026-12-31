@@ -90,6 +90,7 @@ def test_refused_database_tests_never_print_the_address():
     )
     assert run.returncode == 1 and "The database tests only run on a database on this machine" in run.stdout
     assert "hunter2" not in run.stdout + run.stderr
+    assert "During handling of the above exception" not in run.stdout  # the reason once, not wrapped in its cause
 
 
 def test_the_database_url_loads_with_no_other_key_set(monkeypatch, no_env_file):
@@ -122,7 +123,8 @@ def test_production_is_read_only_when_asked(two_env_files):
     assert "GROQ_API_KEY" not in os.environ
 
 
-@pytest.mark.parametrize("text", [None, "GROQ_API_KEY=other\n", "DATABASE_URL=\n"])
+# The last one is voice/.env.example copied to .env.production: it holds the local address.
+@pytest.mark.parametrize("text", [None, "GROQ_API_KEY=other\n", "DATABASE_URL=\n", f"DATABASE_URL={LOCAL}\n"])
 def test_a_missing_production_address_never_falls_back(two_env_files, text):
     if text is not None:
         (two_env_files / ".env.production").write_text(text, encoding="utf-8")

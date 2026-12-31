@@ -14,7 +14,7 @@ from uuid import UUID
 
 from app.auth import SupabaseAuth
 from app.chat import make_chat
-from app.config import Settings, VoiceSettings, load_settings, load_voice_settings
+from app.config import Settings, VoiceSettings, describe_database, load_settings, load_voice_settings
 from app.conversation import ConversationRegistry
 from app.memory.live import Memory, MemoryProvider
 from app.memory.session_end import ExtractionJob
@@ -60,6 +60,7 @@ def extraction_for(settings: Settings, tuning: Tuning) -> ExtractionJob | None:
 
 def build_runtime() -> Runtime:
     settings, voice, tuning = load_settings(), load_voice_settings(), Tuning()
+    logger.info(describe_database(settings.database_url))  # an exported DATABASE_URL beats voice/.env
 
     async def connect_stt() -> Stt:
         return await connect_nova(voice.deepgram_api_key, voice.deepgram_stt_model, tuning)

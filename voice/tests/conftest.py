@@ -11,13 +11,14 @@ from app.memory.store import connect
 def database_url() -> str:
     """The database on this machine. Checked once: if it's remote or nothing answers, every test that needs it fails
     at once with the reason."""
-    url = config.load_database_url()
+    url, problem = config.load_database_url(), None
     try:
         config.require_local_database(url, "The database tests")
-    except config.RemoteDatabase as e:
-        pytest.fail(str(e), pytrace=False)  # a traceback would print the address, password and all
-    try:
         connect(url).close()
+    except config.RemoteDatabase as e:
+        problem = str(e)
     except psycopg.OperationalError:
-        pytest.fail(f"No database answered on this machine. {config.START_LOCAL_DATABASE}", pytrace=False)
+        problem = f"No database answered on this machine. {config.START_LOCAL_DATABASE}"
+    if problem:  # outside the except and with no traceback, which would print the address, password and all
+        pytest.fail(problem, pytrace=False)
     return url

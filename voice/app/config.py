@@ -60,6 +60,8 @@ def use_production_database() -> None:
     url = (dotenv_values(PRODUCTION_ENV_FILE).get("DATABASE_URL") or "").strip()
     if not url:
         raise MissingSetting("DATABASE_URL is not set in voice/.env.production (see voice/.env.example).")
+    if is_local_database(url):
+        raise MissingSetting("DATABASE_URL in voice/.env.production is this machine's database, not production's.")
     os.environ["DATABASE_URL"] = url
 
 

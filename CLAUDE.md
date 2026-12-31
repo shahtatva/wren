@@ -123,6 +123,13 @@ Database (Supabase CLI via npx, from the repo root):
   - After a new migration arrives: `npx supabase@2.121.0 migration up`.
   - Start over: `npx supabase@2.121.0 db reset`. It deletes the local data, applies every migration, and makes the made-up user's interview upcoming again.
 - New migration: `npx supabase@2.121.0 migration new <name>`
-- Apply to production: `npx supabase@2.121.0 db push --db-url "<the address in voice/.env.production>"`. Never add `--include-seed`: that's the made-up user.
+- Apply to production, in PowerShell. It reads the address from the file, so it's never typed. Try it with `--dry-run` first:
+
+  ```powershell
+  npx --yes --loglevel=warn supabase@2.121.0 db push --db-url (voice\.venv\Scripts\python -c "from dotenv import dotenv_values; print(dotenv_values('voice/.env.production')['DATABASE_URL'])")
+  ```
+
+  - Keep `--loglevel=warn`. Without it, npx prints the whole command, password included.
+  - Never add `--include-seed`: that's the made-up user.
 
 Env: copy `web/.env.example` to `web/.env.local` and `voice/.env.example` to `voice/.env`.
