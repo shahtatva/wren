@@ -72,7 +72,7 @@ Job seekers practice alone. Their answers run long on context and short on impac
 | **Whole mocks** | Mocks that reach the debrief, each week | 3 |
 | **Words per answer** | Median length of the user's answers in a mock | Set after the first five mocks |
 | **Feedback accuracy** | Planted mistakes that Wren names | Set in step 2 |
-| Reply ready | Spoken turns with `gate_wait_ms` above 0 | 90% |
+| Reply ready | Spoken turns where Wren's voice starts within 100 ms of its chosen wait ending. A reply too late to be heard counts as late | 90% |
 | Recall@5 | Probes with a correct memory in the top 5 | ≥ 0.85 (stretch 0.90) |
 | Stale-fact rate | Probes answered with a superseded fact | ≤ 5% |
 

@@ -20,6 +20,7 @@ from pathlib import Path
 
 from app.config import MissingSetting, describe_database, load_database_url, use_production_database
 from app.runtime import LOG_DIR
+from app.voice.metrics import reply_ready
 
 # gate_wait_ms: how long a ready reply waited at the speaking gate (0 when the pipeline was slower than it)
 STAGES = ("endpoint_ms", "retrieval_ms", "llm_ttft_ms", "tts_ttfb_ms", "gate_wait_ms")
@@ -46,24 +47,26 @@ def load_records(path: Path) -> list[dict]:
 
 
 def ready_share(records: list[dict]) -> int | None:
-    """The spec's speed target, as a percentage: turns whose reply was ready when Wren's chosen wait ended."""
-    waits = [r["gate_wait_ms"] for r in records if r.get("gate_wait_ms") is not None]
-    return round(100 * sum(wait > 0 for wait in waits) / len(waits)) if waits else None
+    """The spec's speed target, as a percentage of the turns it can judge (app.voice.metrics.reply_ready)."""
+    judged = [ready for ready in map(reply_ready, records) if ready is not None]
+    return round(100 * sum(judged) / len(judged)) if judged else None
 
 
 def summarize(records: list[dict]) -> list[dict]:
     groups: dict[str, list[dict]] = {}
     for record in records:
         # The mute and crisis lines are fixed lines with no model call: they would make the figures look faster than
-        # they are.
-        if record.get("ttfa_ms") is not None and record.get("switch") not in ("mute", "crisis", "step_out:crisis"):
+        # they are. A reply too late to be heard has no ttfa_ms, but it counts against the ready share.
+        measured = record.get("ttfa_ms") is not None or reply_ready(record) is not None
+        if measured and record.get("switch") not in ("mute", "crisis", "step_out:crisis"):
             groups.setdefault(f"{record.get('mode')} {record.get('input')}", []).append(record)
     rows = []
     for group, turns in sorted(groups.items()):
-        ttfa = [t["ttfa_ms"] for t in turns]
-        row = {"group": group, "turns": len(turns), "ttfa_p50": percentile(ttfa, 50), "ttfa_p95": percentile(ttfa, 95)}
+        heard = [t for t in turns if t.get("ttfa_ms") is not None]
+        ttfa = [t["ttfa_ms"] for t in heard]
+        row = {"group": group, "turns": len(heard), "ttfa_p50": percentile(ttfa, 50), "ttfa_p95": percentile(ttfa, 95)}
         for stage in STAGES:
-            row[stage.removesuffix("_ms") + "_p50"] = percentile([t[stage] for t in turns if t.get(stage) is not None], 50)
+            row[stage.removesuffix("_ms") + "_p50"] = percentile([t[stage] for t in heard if t.get(stage) is not None], 50)
         row["ready_pct"] = ready_share(turns)
         rows.append(row)
     return rows
@@ -133,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
         ready = "-" if r["ready_pct"] is None else f"{r['ready_pct']}%"
         print(f"{r['group']:<16}{r['turns']:>6}" + "".join(f"{'-' if c is None else c:>10}" for c in cells) + f"{last:>11}{ready:>8}")
     print(
-        "Target (docs/spec.md): the reply is ready when Wren's wait ends (gate wait above 0) in 90% of spoken turns. "
+        "Target (docs/spec.md): the reply is ready when Wren's wait ends in 90% of spoken turns. "
         "Stage columns are medians."
     )
     return 0

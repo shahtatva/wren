@@ -32,7 +32,7 @@ The whole direction has four steps. This design covers steps 0 and 1. Each later
 | Whole mocks finished each week | 3 |
 | Words per answer | Set after the first five mocks |
 | Feedback accuracy: planted mistakes that Wren names | Set in step 2 |
-| Wren's reply is ready when its chosen wait ends (`gate_wait_ms` above 0) | 90% of spoken turns |
+| Wren's reply is ready when its chosen wait ends (measured on its voice, not `gate_wait_ms` alone: see [spec.md](../../spec.md)) | 90% of spoken turns |
 | Recall@5 and stale-fact rate | Unchanged |
 
 The fourth replaces the 1.0 s target for spoken check-ins, which the 1.5 s wait rules out.

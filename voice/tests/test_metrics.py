@@ -5,7 +5,7 @@ from datetime import datetime
 import pytest
 
 from app.voice import clock
-from app.voice.metrics import TurnTiming, log_turn
+from app.voice.metrics import TurnTiming, log_turn, reply_ready
 
 
 def voice_turn(ttfa_s: float = 0.9) -> TurnTiming:
@@ -54,11 +54,27 @@ def test_record_of_a_turn_without_audio_has_no_ttfa():
     assert record["ttfa_ms"] is None and record["first_audio_at"] is None and record["committed_at"]
 
 
+@pytest.mark.parametrize(("gate_wait_ms", "ttfa_ms", "ready"), [
+    (300, 1510, True),  # waited, then started on time
+    (300, 1600, True),  # up to 100 ms after the wait is on time: sending the first audio takes a moment
+    (300, 1601, False),
+    (58, 1685, False),  # its text was ready when the wait ended, but its voice wasn't
+    (0, 1650, False),
+    (0, None, False),  # so late that the user was talking again before any audio
+    (300, None, None),  # cut off as the wait ended, before any audio: can't tell
+    (None, 900, None),  # no wait: typed, the opening, or a fixed line
+    (None, None, None),
+])
+def test_a_reply_is_ready_when_its_voice_starts_as_the_wait_ends(gate_wait_ms, ttfa_ms, ready):
+    assert reply_ready({"gate_wait_ms": gate_wait_ms, "speak_after_ms": 1500, "ttfa_ms": ttfa_ms}) is ready
+
+
 def test_log_line_warns_when_the_reply_was_late(caplog):
-    # Late means it wasn't ready when Wren's wait ended. A long wait on purpose (1.5 s or more) isn't late.
+    # Late means Wren's voice wasn't ready when its wait ended. A long wait on purpose (1.5 s or more) isn't late.
     caplog.set_level(logging.INFO, logger="app.voice.metrics")
-    for wait in (300, None, 0):  # ready early, no wait to measure, not ready in time
-        log_turn("s-1", replace(voice_turn(ttfa_s=1.6), gate_wait_ms=wait))
+    waited = replace(voice_turn(ttfa_s=1.6), speak_after_ms=1500)
+    for turn in (replace(waited, gate_wait_ms=300), voice_turn(ttfa_s=1.6), replace(waited, speak_after_ms=800, gate_wait_ms=0)):
+        log_turn("s-1", turn)  # on time, no wait to measure, late
     records = [r for r in caplog.records if r.name == "app.voice.metrics"]
     assert [r.levelno for r in records] == [logging.INFO, logging.INFO, logging.WARNING]
     message = records[-1].getMessage()

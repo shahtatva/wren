@@ -60,9 +60,9 @@ def test_summary_leaves_out_the_mute_and_crisis_lines():
 
 def test_summary_reports_how_long_ready_replies_waited_at_the_gate():
     records = [
-        {"mode": "mock", "input": "voice", "ttfa_ms": 2050, "gate_wait_ms": 900},
-        {"mode": "mock", "input": "voice", "ttfa_ms": 2100, "gate_wait_ms": 0},
-        {"mode": "mock", "input": "voice", "ttfa_ms": 2600, "gate_wait_ms": 1200},
+        {"mode": "mock", "input": "voice", "ttfa_ms": 2050, "speak_after_ms": 2000, "gate_wait_ms": 900},
+        {"mode": "mock", "input": "voice", "ttfa_ms": 2300, "speak_after_ms": 2000, "gate_wait_ms": 0},
+        {"mode": "mock", "input": "voice", "ttfa_ms": 2550, "speak_after_ms": 2500, "gate_wait_ms": 1200},
         {"mode": "checkin", "input": "voice", "ttfa_ms": 1300},
     ]
     rows = {row["group"]: row for row in summarize(records)}
@@ -71,21 +71,39 @@ def test_summary_reports_how_long_ready_replies_waited_at_the_gate():
 
 
 def test_ready_share_counts_replies_that_were_ready_when_the_wait_ended():
-    assert ready_share([{"gate_wait_ms": 900}, {"gate_wait_ms": 1}, {"gate_wait_ms": 0}, {"gate_wait_ms": None}, {}]) == 67
+    ready = {"gate_wait_ms": 900, "speak_after_ms": 1500, "ttfa_ms": 1510}
+    late = {"gate_wait_ms": 0, "speak_after_ms": 1500, "ttfa_ms": 1900}
+    assert ready_share([ready, ready, late, {"gate_wait_ms": None}, {}]) == 67
     assert ready_share([{"gate_wait_ms": None}, {}]) is None
+
+
+def test_summary_counts_replies_so_late_they_were_never_heard():
+    # The user was talking again before any audio: no time to first audio, but the reply was late all the same.
+    base = {"mode": "checkin", "input": "voice", "speak_after_ms": 1500}
+    heard = [{**base, "ttfa_ms": 1510, "gate_wait_ms": 200, "outcome": "complete"}] * 3
+    unheard = {**base, "ttfa_ms": None, "gate_wait_ms": 0, "outcome": "continued"}
+    (row,) = summarize([*heard, unheard])
+    assert row["ready_pct"] == 75
+    assert row["turns"] == 3 and row["ttfa_p50"] == 1510  # the speed columns still need audio
+    (row,) = summarize([unheard])
+    assert row["ready_pct"] == 0 and row["turns"] == 0 and row["ttfa_p50"] is None
+    assert summarize([{**unheard, "switch": "crisis"}]) == []  # fixed lines stay out
 
 
 def test_the_reports_print_the_ready_share_and_its_target(tmp_path, capsys):
     from app.tools import bench, ttfa_report
 
-    turns = [{"mode": "mock", "input": "voice", "ttfa_ms": 2050, "gate_wait_ms": wait} for wait in (900, 0)]
+    turns = [
+        {"mode": "mock", "input": "voice", "ttfa_ms": ttfa, "speak_after_ms": 2000, "gate_wait_ms": wait}
+        for ttfa, wait in ((2050, 900), (2400, 0))
+    ]
     log = tmp_path / "turns.jsonl"
     log.write_text("\n".join(json.dumps(t) for t in turns), encoding="utf-8")
     assert ttfa_report.main([str(log)]) == 0
     out = capsys.readouterr().out
     assert "ready" in out and "50%" in out
     assert out.rstrip().endswith(
-        "Target (docs/spec.md): the reply is ready when Wren's wait ends (gate wait above 0) in 90% of spoken turns. "
+        "Target (docs/spec.md): the reply is ready when Wren's wait ends in 90% of spoken turns. "
         "Stage columns are medians."
     )
     bench.report([{"prompt": "hi", "outcome": "complete", **t} for t in turns], tmp_path / "bench.json")
