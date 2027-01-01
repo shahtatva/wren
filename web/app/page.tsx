@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Bird, Perch } from "@/lib/bird";
 import { brand } from "@/lib/brand";
-import { PRIMARY } from "@/lib/ui";
+import { OUTLINE, PRIMARY } from "@/lib/ui";
 
 export default function Home() {
   return (
@@ -14,7 +14,10 @@ export default function Home() {
         </Perch>
         <h1 className="casual mt-4 text-[56px] leading-none font-extrabold tracking-tight text-wren">Wren</h1>
         <p className="mt-3 text-[17px] text-ink-soft">{brand.description}</p>
-        <Link href="/talk" className={`${PRIMARY} mt-8 self-center`}>
+        <Link href="/practice" className={`${PRIMARY} mt-8 self-center`}>
+          Practice an interview
+        </Link>
+        <Link href="/talk" className={`${OUTLINE} mt-3 self-center`}>
           Talk to Wren
         </Link>
       </div>

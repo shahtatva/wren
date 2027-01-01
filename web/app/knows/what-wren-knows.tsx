@@ -2,24 +2,21 @@
 
 import Link from "next/link";
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
-import { Bird } from "@/lib/bird";
 import { knowsApi, type InterviewFields, type KnownProfile, type Knows, type Outcome, type ProfileKey } from "@/lib/knows-api";
 import { CLOSED, formAfter } from "@/lib/knows-form";
 import {
   COPY, SAVING_POLL_LIMIT_MS, SAVING_POLL_MS, SECTIONS, counts, memoriesIn, orderInterviews, parseRoles, profileRows,
   savingLine, todayIn, type SectionId,
 } from "@/lib/knows-view";
-import { FOCUS, OUTLINE, QUIET } from "@/lib/ui";
-import { InterviewItem, MemoryItem, ProfileItem, type Controls } from "./items";
+import type { Controls } from "@/lib/item-controls";
+import { NotReady, PageHeader, type NotReadyYet } from "@/lib/page-parts";
+import { FOCUS } from "@/lib/ui";
+import { InterviewItem, MemoryItem, ProfileItem } from "./items";
 
 // Trust screens stay plain (wren-voice): the page shows what Wren uses, worded as stored, and says
 // what each change does.
 
-type Page =
-  | { state: "loading" }
-  | { state: "ready"; knows: Knows; today: string }
-  | { state: "signed-out" | "refused"; message: string }
-  | { state: "failed" };
+type Page = NotReadyYet | { state: "ready"; knows: Knows; today: string };
 
 // What a profile field's Save and Clear send. The time zone isn't edited here.
 const saving = (key: ProfileKey, value: string): Partial<KnownProfile> =>
@@ -27,20 +24,12 @@ const saving = (key: ProfileKey, value: string): Partial<KnownProfile> =>
 const clearing = (key: ProfileKey): Partial<KnownProfile> =>
   key === "display_name" ? { display_name: null } : key === "summary" ? { summary: "" } : { target_roles: [] };
 
-function Chevron() {
-  return (
-    <svg viewBox="0 0 24 24" className="size-[18px]" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="M15 5l-7 7 7 7" />
-    </svg>
-  );
-}
-
 export function WhatWrenKnows() {
   const [page, setPage] = useState<Page>({ state: "loading" });
   const [attempt, setAttempt] = useState(0);
   // Since when the page has seen the last talk still being saved, and when it last looked. Null when nothing is.
   const [lastTalk, setLastTalk] = useState<{ from: number; at: number } | null>(null);
-  const [form, dispatch] = useReducer(formAfter, CLOSED);
+  const [form, dispatch] = useReducer(formAfter<SectionId>, CLOSED);
   const inFlight = useRef(false); // one change on its way at a time, even between two quick taps
   const focusNext = useRef<string | null>(null); // a heading to focus once the page has re-rendered
 
@@ -132,29 +121,13 @@ export function WhatWrenKnows() {
   });
 
   const header = (
-    <>
-      <div className="px-3 pt-1.5">
-        <Link href="/talk" className={`inline-flex min-h-11 items-center gap-1 rounded px-2 text-[15px] underline-offset-4 hover:underline ${FOCUS}`}>
-          <Chevron />
-          Back to talk
-        </Link>
-      </div>
-      <header className="relative px-5 pt-2.5 pb-5">
-        <h1 className="casual max-w-[230px] text-[42px] leading-[1.02] font-extrabold tracking-[-0.015em] text-wren">What Wren knows</h1>
-        <div aria-hidden className="absolute top-0 right-[18px] h-[90px] w-[120px]">
-          <Bird pose="perched" className="h-full w-full" />
-          <svg viewBox="0 0 160 120" className="absolute inset-0 h-full w-full overflow-visible" fill="none">
-            <path d="M10 117 Q80 112 158 118" style={{ stroke: "var(--branch)" }} strokeWidth={5} strokeLinecap="round" />
-          </svg>
-        </div>
-        <p className="mt-4 max-w-[34ch] text-[17px] leading-[1.45]">{COPY.intro}</p>
-        {savingNote ? (
-          <p role="status" className="mt-3 max-w-[34ch] text-[15px] leading-[1.45]">
-            {savingNote}
-          </p>
-        ) : null}
-      </header>
-    </>
+    <PageHeader title="What Wren knows" intro={COPY.intro} back={{ href: "/talk", label: "Back to talk" }}>
+      {savingNote ? (
+        <p role="status" className="mt-3 max-w-[34ch] text-[15px] leading-[1.45]">
+          {savingNote}
+        </p>
+      ) : null}
+    </PageHeader>
   );
 
   const footer = (
@@ -168,32 +141,14 @@ export function WhatWrenKnows() {
     return (
       <main className="mx-auto w-full max-w-[40rem]">
         {header}
-        <div className="px-5 pb-4 text-[17px] leading-[1.45]">
-          {page.state === "loading" ? (
-            <p role="status">{COPY.loading}</p>
-          ) : page.state === "failed" ? (
-            <>
-              <p role="alert">{COPY.loadFailed}</p>
-              <button
-                type="button"
-                onClick={() => {
-                  setPage({ state: "loading" });
-                  setAttempt((n) => n + 1);
-                }}
-                className={`${OUTLINE} mt-3`}
-              >
-                Try again
-              </button>
-            </>
-          ) : (
-            <>
-              <p>{page.message}</p>
-              <Link href="/talk" className={`${QUIET} mt-2`}>
-                {page.state === "signed-out" ? "Sign in" : "Back to Wren"}
-              </Link>
-            </>
-          )}
-        </div>
+        <NotReady
+          page={page}
+          copy={COPY}
+          onRetry={() => {
+            setPage({ state: "loading" });
+            setAttempt((n) => n + 1);
+          }}
+        />
         {footer}
       </main>
     );
@@ -295,6 +250,15 @@ export function WhatWrenKnows() {
               {section.name}
             </h2>
             <p className="mt-1.5 text-[15px] leading-[1.4] text-ink-soft">{section.note}</p>
+            {section.id === "interviews" ? (
+              <p className="text-[15px] leading-[1.4] text-ink-soft">
+                Job descriptions are on the{" "}
+                <Link href="/practice" className={`rounded underline underline-offset-4 ${FOCUS}`}>
+                  Practice page
+                </Link>
+                .
+              </p>
+            ) : null}
             {form.flash?.section === section.id ? (
               <p role="status" className="mt-3 text-[15px] font-[650]">
                 {form.flash.text}

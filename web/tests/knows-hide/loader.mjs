@@ -1,6 +1,6 @@
 // Loads the real web/ .ts and .tsx files in memory (a TypeScript transpile, nothing written), with React
-// resolved to Next's compiled React (what the App Router runs in the browser), and two stand-ins: next/link
-// (a plain <a>) and @/lib/knows-api (a fake API the test controls). Ported from the 2026-12-09 review's
+// resolved to Next's compiled React (what the App Router runs in the browser), and three stand-ins: next/link
+// (a plain <a>), and @/lib/knows-api and @/lib/jobs-api (fake APIs the test controls). Ported from the 2026-12-09 review's
 // D03 reproduction. Returns the loader for the test's own imports.
 import fs from "node:fs";
 import Module, { createRequire } from "node:module";
@@ -20,13 +20,14 @@ const MAP = {
   "react-dom": path.join(NM, "next/dist/compiled/react-dom/index.js"),
   "react-dom/client": path.join(NM, "next/dist/compiled/react-dom/client.js"),
   "@/lib/knows-api": path.join(HERE, "fake-knows-api.cjs"),
+  "@/lib/jobs-api": path.join(HERE, "fake-jobs-api.cjs"),
   "next/link": path.join(HERE, "next-link"), // never on disk: the module is put in the cache below
 };
 
 const { jsx } = load(MAP["react/jsx-runtime"]);
 const link = new Module(MAP["next/link"]);
 link.filename = MAP["next/link"];
-link.exports = { __esModule: true, default: ({ href, className, children }) => jsx("a", { href, className, children }) };
+link.exports = { __esModule: true, default: ({ href, className, children, "aria-label": label }) => jsx("a", { href, className, children, "aria-label": label }) };
 link.loaded = true;
 Module._cache[MAP["next/link"]] = link;
 

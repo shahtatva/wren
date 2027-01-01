@@ -28,7 +28,11 @@ class Node {
     if (c.parentNode) c.parentNode.removeChild(c);
     const i = this.childNodes.indexOf(ref); this.childNodes.splice(i, 0, c); c.parentNode = this; return c;
   }
-  removeChild(c) { const i = this.childNodes.indexOf(c); if (i >= 0) this.childNodes.splice(i, 1); c.parentNode = null; return c; }
+  removeChild(c) {
+    const i = this.childNodes.indexOf(c); if (i >= 0) this.childNodes.splice(i, 1); c.parentNode = null;
+    const doc = this.ownerDocument; if (doc && c.contains(doc.activeElement)) doc.activeElement = doc.body; // as a browser does
+    return c;
+  }
   contains(n) { while (n) { if (n === this) return true; n = n.parentNode; } return false; }
   addEventListener() {}
   removeEventListener() {}
@@ -60,13 +64,19 @@ class Element extends Node {
   focus() { this.ownerDocument.activeElement = this; }
   blur() { this.ownerDocument.activeElement = this.ownerDocument.body; }
 }
+class Option extends Element {
+  get value() { return this.getAttribute("value") ?? this.textContent; }
+}
+class Select extends Element {
+  get options() { return visibleAll(this, "option"); }
+}
 class Document extends Node {
   constructor() {
     super(null); this.ownerDocument = null; this.nodeType = 9; this.nodeName = "#document";
     this.documentElement = new Element(this, "html"); this.appendChild(this.documentElement);
     this.body = new Element(this, "body"); this.documentElement.appendChild(this.body); this.activeElement = this.body;
   }
-  createElement(tag) { return new Element(this, tag); }
+  createElement(tag) { return new (tag === "option" ? Option : tag === "select" ? Select : Element)(this, tag); }
   createElementNS(ns, tag) { return new Element(this, tag, ns); }
   createTextNode(t) { return new Text(this, t); }
   createComment(t) { return new Comment(this, t); }
