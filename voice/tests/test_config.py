@@ -190,3 +190,13 @@ def test_compact_model_is_read_and_defaults_to_empty(monkeypatch, no_env_file):
     monkeypatch.setenv("GEMINI_COMPACT_MODEL", " flash-x ")
     assert config.load_settings().gemini_compact_model == "flash-x"
     assert config.load_job_settings().gemini_compact_model == "flash-x"
+
+
+def test_the_planner_has_its_own_model_and_never_falls_back_to_flash(monkeypatch, no_env_file):
+    for name in NAMES:
+        monkeypatch.setenv(name, "x")
+    for value, model in ((None, "gemini-3.5-flash-lite"), ("  ", "gemini-3.5-flash-lite"), (" lite-x ", "lite-x")):
+        monkeypatch.delenv("GEMINI_PLAN_MODEL", raising=False)
+        if value is not None:
+            monkeypatch.setenv("GEMINI_PLAN_MODEL", value)
+        assert config.load_settings().gemini_plan_model == model

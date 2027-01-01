@@ -12,6 +12,9 @@ from psycopg.conninfo import conninfo_to_dict
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
 PRODUCTION_ENV_FILE = ENV_FILE.with_name(".env.production")  # one line, DATABASE_URL. Only --production reads it
 EMBED_DIM = 768  # fixed by the memories.embedding column
+# Plans a saved job's interview questions. Flash Lite by name, and never GEMINI_FLASH_MODEL as the models beside it do:
+# Flash's 20 calls a day stay with extraction.
+PLAN_MODEL = "gemini-3.5-flash-lite"
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 START_LOCAL_DATABASE = "Open Docker Desktop, then run `npx supabase@2.121.0 db start` from the repo root."
 
@@ -36,6 +39,7 @@ class Settings:
     supabase_secret_key: str
     gemini_summary_model: str = ""  # the session summary's model. Empty: gemini_flash_model
     gemini_compact_model: str = ""  # nightly compaction's model. Empty: gemini_flash_model
+    gemini_plan_model: str = PLAN_MODEL  # plans a job's interview questions (app/plan.py)
     # Run session-end extraction in this server. Off unless WREN_EXTRACT_SESSIONS=1: a local server would spend the
     # live app's 20 Flash calls a day on test sessions.
     extract_sessions: bool = False
@@ -104,6 +108,7 @@ def load_settings() -> Settings:
         supabase_secret_key=_require("SUPABASE_SECRET_KEY"),
         gemini_summary_model=os.environ.get("GEMINI_SUMMARY_MODEL", "").strip(),
         gemini_compact_model=os.environ.get("GEMINI_COMPACT_MODEL", "").strip(),
+        gemini_plan_model=os.environ.get("GEMINI_PLAN_MODEL", "").strip() or PLAN_MODEL,
         extract_sessions=os.environ.get("WREN_EXTRACT_SESSIONS", "").strip() == "1",
     )
 
