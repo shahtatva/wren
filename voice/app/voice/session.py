@@ -58,6 +58,7 @@ from app.conversation import Conversation, Run, reply_runs
 from app.memory.live import NoMemory, adopt, save_turns
 from app.memory.types import Used
 from app.mock import Mock, step_out_reason
+from app.questions import asks
 from app.runtime import Runtime
 from app.turn import MUTED_LINE, Spoken, run_turn
 from app.voice import clock
@@ -83,6 +84,8 @@ PREFIX_GRACE_S = 0.5
 # How long a continued turn waits for words after the owner's voice came back before it's answered on its
 # own: it covers Nova-3's lag of about a second, and nothing else re-arms it if the sound was a cough.
 PREFIX_RESUME_S = 1.5
+# How long after a line of Wren's ends the speakers can still bring it back into the mic.
+ECHO_LATE_S = 0.3
 # After a tap on Mute, how long speech-to-text stays open for Deepgram's finals for words said just before it:
 # they're dropped, unless one is a crisis, which must still reach Wren.
 MUTE_CLOSE_S = 1.5
@@ -108,6 +111,7 @@ class Segment:
     q: int | None = None  # which planned question it asks
     samples: int = 0  # 24 kHz samples sent to the browser
     started_at: float | None = None  # when the browser started playing it
+    ended_at: float | None = None  # when it stopped: played to its end, or the reply was cut off
     played: bool = False  # the browser finished it, or it had no audio
 
     def duration_ms(self) -> float:
@@ -175,6 +179,21 @@ class Reply:
     def heard_text(self, now: float) -> str:
         return " ".join(words for _, words in self.heard(now))
 
+    def playing_between(self, start: float, end: float) -> str:
+        """The lines that were playing at some point from start to end, with ECHO_LATE_S for the speakers."""
+        return " ".join(
+            s.text for s in self.segments
+            if s.started_at is not None and s.started_at <= end and (s.ended_at is None or s.ended_at + ECHO_LATE_S >= start)
+        )
+
+    def unheard_follow_up(self, heard: list[tuple[Segment, str]]) -> str | None:
+        """The interviewer's follow-up, whole, when what they heard of this reply stops before the end of it. Asked
+        to repeat it, the interviewer can then say all of it (Place.asking)."""
+        whole = {seg.index for seg, words in heard if words == seg.text}
+        return next(
+            (s.text for s in self.segments if s.mock is not None and s.q is None and s.index not in whole and asks(s.text)), None
+        )
+
 
 class VoiceSession:
     @property
@@ -214,7 +233,7 @@ class VoiceSession:
         self._prefix_pauses: list[int] = []  # how long the owner paused before each part of the prefix went on
         self._muted_at = 0.0
         self._paused_at = 0.0
-        self._recent_wren = ""  # Wren's last reply, for the echo tail after it ends
+        self._recent: Reply | None = None  # Wren's last reply, for the echo tail after it ends
         self._recent_wren_until = 0.0
         now = clock.now()
         self._started = self._last_speech = self._last_audio = self._last_keepalive = now
@@ -314,7 +333,8 @@ class VoiceSession:
             "model": self.rt.voice.groq_chat_model,
             "resumed": resumed,
         })
-        if self.convo.mock is not None and self.convo.mock.on:  # the interviewer still has the floor
+        # The interviewer still has the floor. With nothing heard yet, the opening below hands it over again (reopen).
+        if resumed and self.convo.mock is not None and self.convo.mock.on:
             await self._send(mock_message(self.convo.mock))
         if self.stt is None and self.rt.connect_stt is not None:
             await self._send({"type": "voice", "available": False, "reason": "stt_unavailable"})
@@ -542,8 +562,8 @@ class VoiceSession:
         assert isinstance(event, Transcript)
         text = event.text.strip()
         reply = self.reply
-        if text and self.state in ("listening", "thinking") and now < self._recent_wren_until:
-            if is_echo(text, self._recent_wren) and not _user_crisis(text, self._recent_wren):
+        if text and self.state in ("listening", "thinking") and self._recent is not None and now < self._recent_wren_until:
+            if is_echo(text, self._could_echo(self._recent, event, now)) and not _user_crisis(text, self._recent.full_text()):
                 return  # Nova-3 catching up on the tail of Wren's last reply
         if text:
             self._last_speech = now
@@ -554,7 +574,7 @@ class VoiceSession:
                 # Asking Wren to stop listening counts like a crisis line: it needs no page pause, and one word
                 # ("Mute.") is enough. Wren's own words about muting, heard back from the speakers, aren't it.
                 control = wants_mute(text) and not is_echo(text, reply.full_text())
-                if not crisis and not control and not is_interruption(text, reply.full_text()):
+                if not crisis and not control and not is_interruption(text, self._could_echo(reply, event, now)):
                     return  # echo of Wren, or a backchannel: never part of the user's turn
                 if self.state == "speaking" and not crisis and not control:
                     # Only the page's pause lets words in while Wren speaks: it heard voice clearly
@@ -582,6 +602,15 @@ class VoiceSession:
             await self._commit(commit)
         elif text:
             await self._send({"type": "stt", "text": self.endpoint.caption(), "final": event.is_final})
+
+    def _could_echo(self, reply: Reply, event: Transcript, now: float) -> str:
+        """The words of Wren's that what was just heard could be an echo of: the whole reply's, since Nova-3's words lag
+        the audio. For a request to step out, only the lines playing while it was said, by the audio's own times. The
+        opening of a practice says "step out" itself, and would swallow the request for as long as it plays."""
+        if step_out_reason(event.text) is None:
+            return reply.full_text()
+        start, end = self.timeline.arrival_of(event.start), self.timeline.arrival_of(event.end)
+        return reply.playing_between(now if start is None else start, now if end is None else end)
 
     def _asks_to_mute(self, text: str, before: str) -> bool:
         """These words ask Wren to stop listening, as their own message. After words of the same turn that sound
@@ -656,6 +685,8 @@ class VoiceSession:
     async def _generate(self, reply: Reply) -> None:
         try:
             async with self.convo.lock:
+                if reply.user_text is None:
+                    self.convo.reopen()
                 reply.mock_before, reply.timing.mode = self.convo.mock, self.convo.turn_mode
                 if reply.fixed is not None:
                     lines = self._say(reply.fixed)
@@ -807,6 +838,9 @@ class VoiceSession:
             heard = []
         else:
             heard = reply.heard(clock.now())
+        for seg in reply.segments:  # whatever was still playing stops here
+            if seg.started_at is not None and seg.ended_at is None:
+                seg.ended_at = clock.now()
         # A switch counts only if the user heard at least part of its line. On a live socket, a reply cut
         # before that line undoes its own switch, unless the floor has moved on or a turn has been saved
         # since. This reply's turns are saved below, so a turn saved since is another writer's, which may
@@ -824,7 +858,7 @@ class VoiceSession:
         if outcome != "continued":
             self._save_turn(reply, heard)
         if outcome in ("complete", "interrupted") and reply.segments:
-            self._recent_wren = reply.full_text()
+            self._recent = reply
             self._recent_wren_until = clock.now() + self.rt.tuning.echo_tail_s
         log_turn(self.convo.session_id, timing)
         record = timing.record()
@@ -863,7 +897,8 @@ class VoiceSession:
         for i, (text, mock, q) in enumerate(runs):
             last = i == len(runs) - 1
             wren = self.convo.add(
-                "wren", text, interrupted=cut and last, mock=mock, in_role=mock is not None, q=q
+                "wren", text, interrupted=cut and last, mock=mock, in_role=mock is not None, q=q,
+                asked=reply.unheard_follow_up(heard) if cut and last and mock is not None else None,
             ).record()
             if i == 0:
                 wren["metrics"] = reply.timing.record()
@@ -983,7 +1018,7 @@ class VoiceSession:
         if msg.event == "start":
             seg.started_at = seg.started_at or clock.now()
         else:
-            seg.played = True
+            seg.played, seg.ended_at = True, clock.now()
             await self._maybe_finish(reply)
 
     async def _on_barge_in(self, msg: BargeIn) -> None:

@@ -4,14 +4,15 @@ from uuid import UUID
 import psycopg
 from starlette.testclient import TestClient
 
-from app.conversation import Background
+from app.conversation import Background, Conversation
 from app.main import app
 from app.memory.live import NoMemory
 from app.voice.protocol import USER_TEXT_MAX
 from app.memory.types import SearchHit, Used
+from app.mock import Mock, Target
 from app.turn import CRISIS_LINE
 from tests.voice_fakes import (
-    ORIGIN, PLAN, SPROUT_JOB, FakeAuth, FakeChat, FlakyMemory, RecallingMemory, RecordingMemory, SavingMemory, make_runtime,
+    ORIGIN, PLAN, SPROUT_JOB, USER, FakeAuth, FakeChat, FlakyMemory, RecallingMemory, RecordingMemory, SavingMemory, make_runtime,
 )
 
 SIGNED_IN = UUID("0b8d1f4e-9c2a-4f6e-8a1d-3e5f7a9b1c2d")
@@ -246,6 +247,23 @@ def test_post_turn_without_age_confirmation_is_403():
 def test_post_turn_when_the_age_check_cant_answer_is_503():
     response, _ = post_signed_in(adult=psycopg.OperationalError("down"))
     assert response.status_code == 503 and response.json()["code"] == "age_check_failed"
+
+
+def test_post_turn_never_restarts_an_interview_the_voice_socket_hasnt_saved_yet():
+    # The line dropped on question one, the server hasn't noticed, and they type with the page's job named again.
+    runtime = make_runtime(FakeChat([]), memory=RecordingMemory(Background(jobs=(SPROUT_JOB,))))
+    convo = Conversation("s1", USER, "checkin", "UTC", runtime.memory.memory.background)
+    convo.take_job(SPROUT_JOB.id)
+    convo.mock = mock = Mock(1, "Dana", "recruiter", Target("Sprout Social", questions=PLAN))
+    runtime.registry.put(convo)
+    app.state.runtime = runtime
+    try:
+        with TestClient(app, client=("127.0.0.1", 50000)) as client:
+            body = {"text": "Okay, ready.", "job": SPROUT_JOB.id, "session_id": "s1"}
+            out = lines(client.post("/turn", json=body, headers={"origin": ORIGIN}))
+        assert [m["text"] for m in out if m["type"] == "segment"] == [mock.introduction(), PLAN[0].text] and convo.mock is mock
+    finally:
+        app.state.runtime = None
 
 
 def test_post_turn_takes_a_pasted_job_description():

@@ -131,6 +131,7 @@ def _history(transcript: list[dict]) -> list[HistoryTurn]:
         HistoryTurn(
             t["id"], t["speaker"], t["text"], bool(t.get("interrupted")),
             mock=_whole(t.get("mock")), in_role=t.get("as") == "interviewer", q=_whole(t.get("q")),
+            asked=t["asked"] if isinstance(t.get("asked"), str) else None,
         )
         for t in transcript
         if t.get("speaker") in ("user", "wren")

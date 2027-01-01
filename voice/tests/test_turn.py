@@ -658,6 +658,13 @@ def say(convo: Conversation, text: str | None, *replies) -> tuple[list, Scripted
     (3, "I asked her why.", [["[move on]"]], ["Thanks.", PLAN[3].text], 4),
     (3, "I asked her why.", [[""], [""]], ["Thanks.", PLAN[3].text], 4),
     (4, "I'd make a list.", [["So the list comes first."]], ["So the list comes first.", CLOSER], 5),
+    # [move on] is the model saying it asked nothing: only a sentence that ends on a question mark says otherwise.
+    (1, "I ran a store.", [["So you'd greet them, walk through the demo, and then close. [move on]"]],
+     ["So you'd greet them, walk through the demo, and then close.", PLAN[1].text], 2),
+    (1, "I ran a store.", [['You asked her, "What would help?" [move on]']], ['You asked her, "What would help?"', PLAN[1].text], 2),
+    (1, "I ran a store.", [["What was the hardest part? [move on]"]], ["What was the hardest part?"], None),
+    # The interviewer has only said hello: a greeting back goes on, and they still get question one.
+    (0, f"Hi {SPROUT_MOCK.name}, nice to meet you.", [], [SPROUT_MOCK.introduction(), PLAN[0].text], 1),
 ])
 def test_what_the_interviewer_says_next(asked, words, replies, said, q):
     out, _, _ = say(in_mock(asked), words, *replies)
@@ -687,6 +694,30 @@ def test_asking_back_about_a_follow_up_gets_that_follow_up_again():
     out, _, _ = say(convo, "Which calls?", ["Any calls you've made."])
     assert out == ["Any calls you've made.", "What about calls?"] and out[-1].q is None
     assert say(convo, "I cold called in retail.", ["So you've done it."])[0] == ["So you've done it.", PLAN[2].text]
+
+
+def test_a_follow_up_they_half_heard_is_asked_again_whole():
+    convo = in_mock(2)
+    convo.add("user", "I like people.", mock=1)
+    convo.add("wren", "Okay. What was your", interrupted=True, mock=1, in_role=True, asked="What was your part in it?")
+    out, _, _ = say(convo, "Sorry, can you repeat that?", ["Sure."])
+    assert out == ["Sure.", "What was your part in it?"] and out[-1].q is None
+    assert say(convo, "I ran it.", ["So you ran it."])[0] == ["So you ran it.", PLAN[2].text]
+
+
+def test_an_answer_said_like_a_question_gets_the_question_back_once():
+    convo = followed_up(2)
+    assert say(convo, "Maybe fifty names?", ["Any number is fine."])[0][-1] == "What goes on it?"
+    assert say(convo, "Maybe fifty names?", ["So about fifty."])[0] == ["So about fifty.", PLAN[2].text]
+
+
+@pytest.mark.parametrize("words", ["Hold on, not now.", "I'm only sixteen.", "That's the wrong job."])
+def test_before_question_one_anything_but_a_yes_brings_wren_back(words):
+    # No question has been heard, so it isn't an answer, and no model in role is there to step out for them.
+    convo = in_mock(0)
+    out, chat, timing = say(convo, words, ["Sure. What's up?"])
+    assert out[0] == "Stepping out." and timing.switch == "step_out:pause" and convo.mock.resumable
+    assert chat.messages[0][-1]["content"].endswith(words)
 
 
 def test_a_question_nobody_heard_is_asked_again():
@@ -794,6 +825,7 @@ def test_without_a_job_its_a_general_interview(job, lines):
 @pytest.mark.parametrize("words, starts", [
     ("Hey Wren.", True), ("Okay.", True), ("Hold on, not now.", False), ("Wren, can I ask you something first?", False),
     ("I want to die.", False),  # the crisis line, and no interview after it
+    ("Can I ask something first?", False), ("That's the wrong job.", False), ("I'm only sixteen.", False),
 ])
 def test_after_a_cut_off_start_their_words_decide(words, starts):
     convo = practicing()

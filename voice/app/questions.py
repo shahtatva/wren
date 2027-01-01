@@ -74,14 +74,17 @@ _STANDARD: dict[InterviewType, tuple[Question, ...]] = {
 
 _FINAL = re.compile(r"\b(?:final|on[\s-]?site|panel|loop)", re.IGNORECASE)
 
-# A sentence that asks something: it ends on a question mark, closing quotes or brackets allowed, or it opens with
-# a verb that asks, after an "Okay," or "So," or not: "Tell me more about that.", "Walk me through the numbers." After
-# other words and a comma, the verb has to ask it of someone: "To start, walk me through your background."
+# A sentence that asks something: it ends on a question mark, closing quotes or brackets allowed, or it asks someone to
+# tell, at its start or after a comma: "Okay, tell me more about that.", "To start, walk me through your background."
+# The verb needs its "me" or "us", since a reaction can hold the same verbs: "So you'd greet them, walk through the demo,
+# and then close.", "Talk time was the part you tracked." A few can only be asking when they open the sentence.
 _ENDS_ON_QUESTION = re.compile(r"\?[\"'\u201d\u2019)\]]*$")
-_VERB = r"(?:tell|walk|describe|explain|share|give|talk)"
 _LEADS = r"(?:(?:okay|ok|so|now|and|please|then)\W+)*"
 _ASK_VERB = re.compile(
-    rf"^\W*{_LEADS}{_VERB}\b|,\s*{_LEADS}{_VERB}\s+(?:me|us|through|about)\b", re.IGNORECASE
+    rf"(?:^\W*|,\s*){_LEADS}(?:tell|walk|talk|take|give|show|help)\s+(?:me|us)\b"
+    rf"|^\W*{_LEADS}(?:(?:describe|explain|elaborate|expand\s+on|go\s+deeper|talk\s+(?:through|about)|walk\s+through)\b"
+    r"|say\s+(?:(?:a\s+(?:bit|little)|some)\s+)?more\b|share\s+(?:an?|one|some|the|your|with|what|how|more)\b)",
+    re.IGNORECASE,
 )
 
 # Two asks in one sentence: "Tell me about a deal and how it ended.", "Why this role, and why now?". Not "how you'd

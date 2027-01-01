@@ -59,6 +59,11 @@ def test_each_types_name_reads_back_as_that_type():
     ("To start, walk me through your background.", True), ("Thanks, now tell me about the customer.", True),
     ("So the second email is what worked.", False), ("You let the customer tell you why.", False),
     ("Thanks for walking me through that.", False),
+    ("Say more about the lockout.", True), ("Help me understand the budget.", True), ("Take me through that day.", True),
+    ("Got it, give me one example.", True), ("Describe the handoff.", True),
+    # Reactions that only hold a verb that can ask: taken for a follow-up, they left the interviewer silent.
+    ("So you'd greet them, walk through the demo, and then close.", False), ("Talk time was the part you tracked.", False),
+    ("Walk-in customers were the hard part.", False), ("Tell them early was the lesson.", False), ("Share price was the worry.", False),
 ])
 def test_a_sentence_that_asks_is_told_from_one_that_doesnt(sentence, does):
     assert asks(sentence) is does

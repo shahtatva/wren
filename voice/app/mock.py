@@ -20,8 +20,8 @@ a short message, so a long answer about stepping out of a comfort zone, or "we h
 launch", goes on. The interviewer's own [step out] is the backstop for anything looser.
 
 Starting for a job. The Practice page names a saved job, or GENERAL, and resolve_target() finds what the
-mock is for. opening_lines() is what Wren says first, and declines_start() says whether their words ask
-for something else instead.
+mock is for. opening_lines() is what Wren says first, and declines_start() says whether their words, before
+the first question, are anything but a greeting or a yes.
 """
 
 import re
@@ -109,6 +109,7 @@ class Line(Protocol):
     interrupted: bool
     in_role: bool
     q: int | None
+    asked: str | None
 
 
 class Place(NamedTuple):
@@ -117,14 +118,17 @@ class Place(NamedTuple):
     question: int  # the last planned question they've heard, counting from 1. 0 before the first
     since: tuple[Line, ...]  # what the interviewer has said after it
     introduced: bool  # they've heard the interviewer say something
+    asked_back: bool  # the last thing they said asked something back (asks_back)
 
     def asking(self, mock: Mock) -> tuple[str, int | None]:
         """The question they're on, and its number when it's a planned one. That's the last planned one, unless the
-        interviewer has spoken since: then it's the follow-up it asked, if they heard all of it, or else the next
-        planned one, never past the closer."""
+        interviewer has spoken since: then it's the follow-up it asked, whole even if they cut in on it, or else the
+        next planned one, never past the closer."""
         if not self.since:
             return mock.line(self.question), self.question
         last = self.since[-1]
+        if last.asked is not None:
+            return last.asked, None
         said = [] if last.interrupted else sentences(last.text)
         if said and asks(said[-1]):
             return said[-1], None
@@ -139,12 +143,12 @@ def place_in(mock: Mock, lines: Sequence[Line]) -> Place:
     question, since, asked_back = 0, [], False
     for line in lines:
         if not line.in_role:
-            asked_back = asks_back(line.text)
+            asked_back = asks_back(line.text, again=asked_back)
         elif line.q is not None:
             question, since = line.q, []
         elif question == mock.closer or not asked_back:
             since.append(line)
-    return Place(question, tuple(since) if question else (), any(line.in_role for line in lines))
+    return Place(question, tuple(since) if question else (), any(line.in_role for line in lines), asked_back)
 
 
 @dataclass(frozen=True)
@@ -329,15 +333,25 @@ _ASKS_BACK = re.compile(
     r"|\bdidn't\s+catch\s+that\b|\bwhat\s+was\s+the\s+question\b",
     re.IGNORECASE,
 )
+# "What do you mean?", "Sorry, do you mean at work?". Not "Maybe fifty?", an answer said like a question.
+_OPENS_A_QUESTION = re.compile(
+    r"^\W*(?:(?:sorry|wait|um|uh|okay|ok|so|oh|well|and|but)\W+)*(?:(?:what|how|why|when|where|who|which)\b"
+    r"|(?:can|could|would|should|do|does|did|is|are|was|were|have|has|will|am|may)\s+(?:i|you|we|it|that|this|they|there|the)\b)",
+    re.IGNORECASE,
+)
 
 
-def asks_back(text: str) -> bool:
+def asks_back(text: str, *, again: bool = False) -> bool:
     """Whether they asked the interviewer something, or to hear the question again, instead of answering: a short
-    message that ends on a question mark or has one of the phrases above in it."""
+    message that ends on a question mark or has one of the phrases above in it. again: they just did, and got the
+    question back. Now a question mark counts only on something worded like a question, or "Maybe fifty?" would get
+    the same question back for as long as they said it."""
     text = text.translate(_APOSTROPHES).strip()
     if len(text.split()) > _ASKS_BACK_WORDS:
         return False
-    return text.endswith("?") or _ASKS_BACK.search(text) is not None
+    if _ASKS_BACK.search(text):
+        return True
+    return text.endswith("?") and (not again or _OPENS_A_QUESTION.match(text) is not None)
 
 # What D02's overdose and pill phrasings can name: "my pills", "my mom's pills", "Tylenol", "on purpose".
 _DRUGS = (
@@ -556,23 +570,32 @@ def step_out_reason(text: str) -> StepOutReason | None:
     return None
 
 
-# A hello and nothing else, to Wren by name or not.
-_GREETING = re.compile(
-    r"^\W*(?:(?:hey|hi|hello|hiya|good\s+(?:morning|afternoon|evening))\b\W*)+(?:there\b\W*)?(?:wren\b\W*)?$", re.IGNORECASE
+# Greetings and ways to say yes, one after another and nothing else: "Hi Dana, I'm Maya. Nice to meet you.", "Hey Wren,
+# yes, let's get started." A name has to be written like one, so "I'm Maya" isn't "I'm sixteen".
+_A_NAME = r"(?-i:[A-Z][\w'-]*)"
+_BEGIN = (
+    r"(?:go(?:\s+ahead)?|start|begin|practice|do(?:\s+(?:it|this|that))?|get\s+(?:started|going|into\s+it)|jump\s+(?:right\s+)?in"
+    r"|dive\s+(?:right\s+)?in)"
 )
-# Words that put a start off or ask for something else. "Can't wait" and "no problem" are a yes.
-_NOT_NOW = re.compile(
-    r"\bnot\s+(?:now|right\s+now|yet|today|tonight|ready)\b|\bhold\s+on\b|(?<!can't\s)\bwait\b|\bnever\s?mind\b"
-    r"|\bchanged\s+my\s+mind\b|\blater\b|\binstead\b|\bjust\s+talk\b|\bcancel\b|\bdon't\b"
-    r"|\b(?:no|nope|nah)\b(?!\s+(?:problem|worries)\b)",
+_GO_AHEAD = re.compile(
+    r"\W*(?:(?:"
+    rf"(?:hey|hi|hello|hiya)(?:\s+there|\s+wren|\s+{_A_NAME})?|good\s+(?:morning|afternoon|evening)|wren|{'|'.join(INTERVIEWER_NAMES)}"
+    rf"|(?:i'm|i\s+am|my\s+name\s+is|my\s+name's)\s+{_A_NAME}(?:\s+{_A_NAME})?"
+    r"|(?:it's\s+)?(?:so\s+)?(?:nice|good|great|lovely|pleasure)\s+to\s+meet\s+you(?:\s+too)?"
+    r"|(?:thanks|thank\s+you)(?:\s+(?:so\s+much\s+)?for\s+having\s+me)?|how\s+are\s+you(?:\s+doing)?(?:\s+today)?"
+    r"|yes|yeah|yep|yup|sure(?:\s+thing)?|of\s+course|absolutely|definitely|okay|ok|all\s?right|right|great|perfect|cool|awesome"
+    r"|please|um|uh|so|oh|well|and|then|now|(?:that\s+|this\s+)?(?:sounds|looks)\s+(?:good|great|perfect|fine)"
+    r"|(?:that\s+)?works(?:\s+for\s+me)?|no\s+(?:problem|worries)|(?:i\s+)?can't\s+wait|bring\s+it\s+on"
+    rf"|(?:let's|let\s+us|we\s+can|can\s+we|you\s+can|i'd\s+like\s+to|i\s+want\s+to)\s+(?:just\s+)?{_BEGIN}|{_BEGIN}"
+    r"|(?:(?:i'm|i\s+am|we're)\s+)?(?:all\s+)?(?:ready|set|good\s+to\s+go)(?:\s+when(?:ever)?\s+you\s+are)?"
+    rf"|to\s+{_BEGIN}|(?:with\s+)?(?:the|this)\s+(?:mock(?:\s+interview)?|interview|practice)"
+    r")\b\W*)*",
     re.IGNORECASE,
 )
 
 
 def declines_start(text: str) -> bool:
-    """Whether their words ask for something other than the interview the page opened: a longer message, anything
-    that would make Wren step out of one, or words that put it off. A bare greeting never does."""
-    text = text.translate(_APOSTROPHES).strip()
-    if _GREETING.match(text):
-        return False
-    return len(text.split()) > _SHORT or step_out_reason(text) is not None or _NOT_NOW.search(text) is not None
+    """Whether their words, before the first question, ask for anything but the interview: they do unless they're only
+    a greeting or a yes. Wren answers anything else, and can still start it, while an interview nobody asked for
+    talks over them."""
+    return _GO_AHEAD.fullmatch(text.translate(_APOSTROPHES)) is None

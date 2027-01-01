@@ -503,7 +503,7 @@ def _step(mock: Mock, place: Place, user_text: str) -> Step:
     """What the interviewer does with these words, from where the mock is."""
     if place.question >= mock.closer:
         return "past_the_closer"
-    if asks_back(user_text):
+    if asks_back(user_text, again=place.asked_back):
         return "asked_back"
     return "later_answer" if place.since else "first_answer"
 
@@ -640,10 +640,12 @@ async def _interview(
     closed = step == "past_the_closer"
     unsaved = [_unsaved(mock, "user", user_text)]  # spoken while the interviewer had the floor
     reason = step_out_reason(user_text) or ("done" if closed and len(place.since) >= 2 else None)
-    if reason is None and place.question == 0:  # cut off before they heard a question, so there's no answer to react to
-        for spoken in _first_question(mock, place):
-            yield spoken
-        return
+    if reason is None and place.question == 0:  # they've heard no question yet, so there's no answer to react to
+        if not declines_start(user_text):
+            for spoken in _first_question(mock, place):
+                yield spoken
+            return
+        reason = "pause"
     if reason is None:
         cues, said = CueFilter(), []
         lead = AGAIN_LEAD if step == "asked_back" else NEXT_LEAD
@@ -658,7 +660,10 @@ async def _interview(
                 said.append(spoken)
                 yield spoken
         if cues.cue is None or cues.cue.kind == "move_on":  # the interview goes on
-            if closed or any(map(asks, said)):  # answering them was the turn, or the follow-up is
+            # [move on] says it asked nothing, so only a question mark at the very end says otherwise. A reaction taken
+            # for a question here would leave the interviewer silent.
+            followed_up = any(map(asks, said)) if cues.cue is None else any(line.endswith("?") for line in said)
+            if closed or followed_up:  # answering them was the turn, or the follow-up is
                 return
             if not said:  # only a cue, or nothing but questions it mustn't ask
                 yield Spoken(lead, mock=mock.id)

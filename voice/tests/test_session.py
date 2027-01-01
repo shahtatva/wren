@@ -2039,19 +2039,120 @@ def test_a_start_cut_off_before_its_hand_off_begins_again():
         assert segments[0]["text"] == "Hi, I'm Wren, an AI." and segments[-1]["text"] == PLAN[0].text
 
 
-def test_wrens_own_step_out_line_heard_back_changes_nothing():
+def playing(ws, seg: int, first: int = 0):
+    """The page has played turn 1's segments from `first` up to this one, which is playing now."""
+    for before in range(first, seg):
+        ws.send_json({"type": "playback", "turn": 1, "seg": before, "event": "start"})
+        ws.send_json({"type": "playback", "turn": 1, "seg": before, "event": "end"})
+    ws.send_json({"type": "playback", "turn": 1, "seg": seg, "event": "start"})
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_wrens_own_step_out_line_heard_back_changes_nothing(late):
     stt = FakeStt()
-    runtime = practice_runtime(stt=stt)
+    runtime = practice_runtime(stt=stt, tuning=replace(FAST, playback_grace_s=5.0))
     with voice_session(runtime, job=SPROUT_JOB.id) as (ws, wire, ready):
-        end, seen = wire.until("reply_end", turn=1)
-        for seg in range(3):
-            ws.send_json({"type": "playback", "turn": 1, "seg": seg, "event": "start"})
-            if seg < 2:
-                ws.send_json({"type": "playback", "turn": 1, "seg": seg, "event": "end"})
-        send_silence(ws, stt, 1.0)
-        stt.emit(final("say step out any time and I'm back", 0.1, 0.9))  # the speakers' echo of its third line
-        assert not [m for m in wire.quiet(0.4) if m["type"] in ("interrupt", "user_turn", "mock")]
+        wire.until("reply_end", turn=1)
+        playing(ws, 2)
+        send_silence(ws, stt, 1.0)  # the speakers' echo of its third line is in here
+        if late:  # Nova-3's words lag the audio: by now Wren has gone on, and the line ended a while ago
+            playing(ws, 4, first=2)
+            wire.quiet(0.5)
+        ws.send_json({"type": "barge_in", "turn": 1, "seg": 4 if late else 2, "played_ms": 50, "onset_ms": 100})
+        stt.emit(final("say step out any time and I'm back", 0.1, 0.9))
+        seen = wire.quiet(0.8)
+        assert "resume" in [m["type"] for m in seen]
+        assert not [m for m in seen if m["type"] in ("interrupt", "user_turn", "mock")]
         assert runtime.registry.get(ready["session_id"]).mock.on is True
+
+
+@pytest.mark.parametrize("seg, words", [(4, "Wren, step out."), (5, "Step out."), (5, "Could you step out?")])
+def test_step_out_works_while_the_opening_that_says_it_still_plays(seg, words):
+    stt = FakeStt()
+    runtime = practice_runtime(FakeChat([["Sure. What's up?"]]), stt=stt, tuning=replace(FAST, playback_grace_s=5.0))
+    with voice_session(runtime, job=SPROUT_JOB.id) as (ws, wire, ready):
+        wire.until("reply_end", turn=1)
+        playing(ws, seg)
+        wire.quiet(0.5)  # "Say step out any time" was a while ago
+        ws.send_json({"type": "barge_in", "turn": 1, "seg": seg, "played_ms": 150, "onset_ms": 100})
+        send_silence(ws, stt, 1.0)
+        stt.emit(final(words, 0.1, 0.9))
+        wire.until("interrupt", turn=1, timeout=2)
+        assert play(ws, wire, turn=2)[0]["text"] == "Stepping out."
+
+
+def test_step_out_works_right_after_the_opening_that_says_it():
+    stt = FakeStt()
+    with voice_session(practice_runtime(FakeChat([["Sure. What's up?"]]), stt=stt), job=SPROUT_JOB.id) as (ws, wire, ready):
+        play(ws, wire, turn=1)
+        wire.quiet(0.5)
+        send_silence(ws, stt, 1.0)
+        stt.emit(final("Step out.", 0.1, 0.9))
+        assert play(ws, wire, turn=2)[0]["text"] == "Stepping out."
+
+
+def test_cutting_in_on_the_introduction_to_put_it_off_brings_wren_back():
+    stt = FakeStt()
+    runtime = practice_runtime(FakeChat([["Sure. What's up?"]]), stt=stt, tuning=replace(FAST, playback_grace_s=5.0))
+    with voice_session(runtime, job=SPROUT_JOB.id) as (ws, wire, ready):
+        wire.until("reply_end", turn=1)
+        playing(ws, 4)
+        ws.send_json({"type": "barge_in", "turn": 1, "seg": 4, "played_ms": 150, "onset_ms": 100})
+        send_silence(ws, stt, 1.0)
+        stt.emit(final("Hold on, not now.", 0.1, 0.9))
+        wire.until("interrupt", turn=1, timeout=2)
+        assert [s["text"] for s in play(ws, wire, turn=2)] == ["Stepping out.", "It's me again.", "Sure.", "What's up?"]
+
+
+@pytest.mark.parametrize("words", ["I want to die.", "Hold on, not now."])
+def test_a_second_socket_never_restarts_an_interview_they_stopped(words):
+    # The phone reconnects before the server notices the old socket is gone, and nothing has been saved yet.
+    chat = FakeChat([["Hey, I'm Wren, an AI. ", "How's today?"]] * 2)
+    runtime = practice_runtime(chat, stt=None, tuning=replace(FAST, playback_grace_s=5.0))
+    app.state.runtime = runtime
+    try:
+        with TestClient(app, client=("127.0.0.1", 50000)) as client:
+            with client.websocket_connect("/ws", headers={"origin": ORIGIN}) as old:
+                old.send_json({"type": "hello", "job": SPROUT_JOB.id})
+                wire = Wire(old)
+                session_id = wire.until("ready")[0]["session_id"]
+                wire.until("reply_end", turn=1)
+                old.send_json({"type": "user_text", "text": words})
+                wire.until("reply_end", turn=2)
+                with client.websocket_connect("/ws", headers={"origin": ORIGIN}) as new:
+                    new.send_json({"type": "hello", "session_id": session_id, "job": SPROUT_JOB.id})
+                    seen = Wire(new).quiet(0.6)
+                    assert [m["text"] for m in seen if m["type"] == "segment"] == ["Hey, I'm Wren, an AI.", "How's today?"]
+                    assert not [m for m in seen if m["type"] == "mock"]
+                    convo = runtime.registry.get(session_id)
+                    assert convo.start is False and (convo.mock is None or not convo.mock.on)
+    finally:
+        app.state.runtime = None
+
+
+@pytest.mark.parametrize("seg, heard", [(0, "So you"), (1, "So you like data. What was your")])
+def test_a_follow_up_not_heard_whole_is_saved_whole_beside_what_they_heard(seg, heard):
+    memory = RecordingMemory()
+    chat = FakeChat([OPENING, ["[mock: Sprout]"], ["So you like data. ", "What was your part in it?"]])
+    session, ws, wire, ready, stt, rt = speaking_session(chat, memory=memory)
+    try:
+        ws.send_json({"type": "user_text", "text": "Can we practice for Sprout?"})
+        play(ws, wire, turn=2)
+        ws.send_json({"type": "user_text", "text": "I studied information management."})
+        wire.until("reply_end", turn=3)
+        for before in range(seg):
+            ws.send_json({"type": "playback", "turn": 3, "seg": before, "event": "start"})
+            ws.send_json({"type": "playback", "turn": 3, "seg": before, "event": "end"})
+        ws.send_json({"type": "playback", "turn": 3, "seg": seg, "event": "start"})
+        ws.send_json({"type": "barge_in", "turn": 3, "seg": seg, "played_ms": 100, "onset_ms": 120})
+        wire.quiet(0.1)
+        stt.emit(interim("sorry can you repeat that"))
+        wire.until("metrics", turn=3, outcome="interrupted")
+        saved = memory.appended[-1]
+        assert (saved["text"], saved["asked"], "q" in saved) == (heard, "What was your part in it?", False)
+        assert rt.registry.get(ready["session_id"]).turns[-1].asked == "What was your part in it?"
+    finally:
+        session.__exit__(None, None, None)
 
 
 @pytest.mark.parametrize("seg, heard, q", [
@@ -2281,7 +2382,7 @@ def test_a_switch_another_turn_has_built_on_stays_after_a_barge_in(caplog):
                 play(ws, wire, turn=1)
                 ws.send_json({"type": "user_text", "text": "Can we practice for Sprout?"})
                 wire.until("reply_end", turn=2)  # the handoff went out, and its switch line hasn't played
-                body = {"text": "I studied information management.", "session_id": ready["session_id"]}
+                body = {"text": "Okay, I'm ready.", "session_id": ready["session_id"]}
                 answered = client.post("/turn", json=body, headers={"origin": ORIGIN}).text
                 assert '"role": "interviewer"' in answered  # POST /turn answered in that mock and saved its turns
                 ws.send_json({"type": "barge_in", "turn": 2, "seg": 0, "played_ms": 0, "onset_ms": 100})
@@ -2368,7 +2469,7 @@ def test_a_reconnect_shown_the_interviewer_keeps_it_when_the_old_socket_closes(c
                 while convo.sockets > 1 and time.monotonic() < deadline:
                     time.sleep(0.02)
                 assert convo.sockets == 1 and memory.closed == []  # the new socket is attached: the session goes on
-                new.send_json({"type": "user_text", "text": "I studied information management."})
+                new.send_json({"type": "user_text", "text": "Okay, I'm ready."})
                 _, seen = wire.until("reply_end")
                 assert not [m for m in seen if m["type"] == "mock"]
         assert rt.registry.get(ready["session_id"]).mock.on is True

@@ -45,10 +45,11 @@ class HistoryTurn:
     mock: int | None = None  # the id of the mock interview it belongs to
     in_role: bool = False  # Wren said it as the interviewer
     q: int | None = None  # which planned question it asked, counting from 1 (Mock.line)
+    asked: str | None = None  # the interviewer's follow-up, whole, when they cut in before hearing all of it
 
     def record(self) -> dict:
         """The transcript entry: {id, speaker, text}, the shape extraction reads, plus
-        interrupted, mock (the id), as ("interviewer") and q when they're set."""
+        interrupted, mock (the id), as ("interviewer"), q and asked when they're set."""
         record = {"id": self.id, "speaker": self.speaker, "text": self.text}
         if self.interrupted:
             record["interrupted"] = True
@@ -58,6 +59,8 @@ class HistoryTurn:
             record["as"] = "interviewer"
         if self.q is not None:
             record["q"] = self.q
+        if self.asked is not None:
+            record["asked"] = self.asked
         return record
 
 
@@ -102,10 +105,17 @@ class Conversation:
         return "mock" if self.job is not None else self.mode
 
     def take_job(self, job: str | None) -> None:
-        """Open this session's mock for the job the page named. Only while nothing has been heard or said, so a
-        reconnect never restarts an interview. A hand-off that nobody heard goes, and the mock opens from the top."""
-        if job is not None and not self.turns:
-            self.job, self.start, self.mock = job, True, None
+        """What the page opened this session to practice. Every hello and POST /turn names it, and only the first
+        opens its mock, with nothing said yet: an interview that's under way, that they put off, or that a crisis
+        stopped never starts itself again. After a server restart the session still learns which job it's for."""
+        if job is not None and self.job is None:
+            self.job, self.start = job, not self.turns
+
+    def reopen(self) -> None:
+        """A voice socket is about to say the opening, and holds the lock. A hand-off nobody heard goes, so the mock
+        opens from the top."""
+        if self.start and not self.turns:
+            self.mock = None
 
     def detach(self) -> None:
         """A socket let go. Quiet counts from now, not from the last turn: someone who listened for ten minutes
@@ -125,9 +135,9 @@ class Conversation:
 
     def add(
         self, speaker: Literal["user", "wren"], text: str, interrupted: bool = False, *,
-        mock: int | None = None, in_role: bool = False, q: int | None = None,
+        mock: int | None = None, in_role: bool = False, q: int | None = None, asked: str | None = None,
     ) -> HistoryTurn:
-        turn = HistoryTurn(self.next_turn_id(), speaker, text, interrupted, mock=mock, in_role=in_role, q=q)
+        turn = HistoryTurn(self.next_turn_id(), speaker, text, interrupted, mock=mock, in_role=in_role, q=q, asked=asked)
         self.turns.append(turn)
         self.last_active = time.monotonic()
         return turn

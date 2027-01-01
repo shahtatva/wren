@@ -177,7 +177,10 @@ def test_the_opening_says_its_an_ai_and_how_to_step_out():
     "Not now.", "Not right now.", "I'm not ready.", "Not yet", "not today please", "Hold on.", "Wait a second.",
     "Never mind.", "I changed my mind.", "Maybe later.", "Something else instead.", "Can we just talk?", "Cancel.",
     "I don\u2019t want to.", "No.", "Nope.", "No thanks.", "Wren, can I ask you something first?", "Stop.", "Are you an AI?",
-    "So I was thinking about the other thing we talked about",  # more than eight words
+    "So I was thinking about the other thing we talked about",
+    # Anything that isn't a greeting or a yes goes to Wren, who can still start it. These used to start the interview.
+    "Can I ask something first?", "I have a question.", "That\u2019s the wrong job.", "I'm only sixteen.", "I know.",
+    "I'm good.", "How long does this take?", "Hi, this isn't a good time.", "I can't start now.",
 ])
 def test_words_that_ask_for_something_else_decline_the_start(text):
     assert declines_start(text)
@@ -185,7 +188,9 @@ def test_words_that_ask_for_something_else_decline_the_start(text):
 
 @pytest.mark.parametrize("text", [
     "Okay.", "I'm ready.", "Yeah, let's go.", "Hey Wren.", "Hi Wren!", "Hello?", "Good morning, Wren.", "Sure, go ahead.",
-    "Can't wait.", "No problem, go ahead.", "I know.", "",
+    "Can't wait.", "No problem, go ahead.", "", "Sounds good, let's begin.", "Yes, I'm ready to start.", "I\u2019m good to go.",
+    "Hi Dana, nice to meet you.", "Hi Prea, I'm Maya Chen. Thanks for having me.", "Hey Wren, yes, I'm ready, let's get started.",
+    "Let's do the interview.", "Bring it on!", "Great to meet you, Dana. How are you?",
 ])
 def test_a_greeting_or_a_yes_starts(text):
     assert not declines_start(text)
@@ -259,6 +264,15 @@ def test_asking_something_back_is_caught(text):
 ])
 def test_an_answer_is_not_asking_back(text):
     assert not asks_back(text)
+
+
+@pytest.mark.parametrize("text, still", [
+    ("Maybe fifty?", False),  # an answer said like a question: it gets the question back once, never in a loop
+    ("Um, around twenty people, I think?", False),
+    ("Sorry, can you repeat that?", True), ("Do you mean at work?", True), ("What do you mean?", True), ("Say that again.", True),
+])
+def test_right_after_asking_back_only_a_real_question_counts(text, still):
+    assert asks_back(text) and asks_back(text, again=True) is still
 
 
 def test_interviewer_names_are_invented_and_stable():

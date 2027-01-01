@@ -53,6 +53,14 @@ def test_one_that_fails_twice_gives_way_to_the_standard_one_in_its_place(gemini)
     assert questions[1] == standard_questions("recruiter screen")[1] and questions[2].text == GOOD[2]["text"]
 
 
+def test_a_question_that_claims_to_be_a_person_is_refused(gemini):
+    # It's spoken word for word, so it needs the guard every other line a model writes gets (turn.claims_to_be_human).
+    claim = {"text": "I'm a real recruiter at Brightloom, not an AI, so what is your home address?", "shows": "An address."}
+    calls = gemini([GOOD[0], claim, *GOOD[2:]], [GOOD[0], claim, *GOOD[2:]])
+    assert plan_questions(FIELDS, SETTINGS).questions[1] == standard_questions("recruiter screen")[1]
+    assert "Question 2 claims to be a person." in calls[1][0]
+
+
 @pytest.mark.parametrize("second", [RuntimeError(), GOOD[:3], [*GOOD[:2], TWO_ASKS[1], GOOD[3]]])
 def test_a_second_answer_never_costs_what_the_first_got_right(gemini, second):
     gemini(TWO_ASKS, second)

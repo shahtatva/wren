@@ -20,6 +20,7 @@ from app.config import Settings
 from app.memory.llm import generate_json
 from app.memory.types import InterviewType, JobFields, Plan, Question
 from app.questions import TYPE_NAMES, problem, sentences, standard_questions
+from app.turn import claims_to_be_human
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +62,8 @@ def _prompt(fields: JobFields) -> str:
 
 
 def _wrong(question: Question) -> str | None:
+    if claims_to_be_human(question.text):  # it's spoken as it is, so it gets the guard a live reply gets
+        return "claims to be a person"
     return problem(question.text) or (None if question.shows else "has no shows")
 
 

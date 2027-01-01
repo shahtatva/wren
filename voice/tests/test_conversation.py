@@ -87,18 +87,39 @@ def test_a_new_conversation_has_no_socket_and_isnt_ended():
     assert (convo.sockets, convo.ended) == (0, False)
 
 
-def test_only_a_conversation_with_nothing_said_takes_the_pages_job():
+def test_the_pages_job_starts_its_interview_only_the_first_time_its_named():
     convo = Conversation("s1", USER, "checkin", "UTC")
     convo.take_job(None)
     assert (convo.job, convo.start, convo.row_mode) == (None, False, "checkin")
-    convo.mock = Mock(1, "Dana", "recruiter", Target("Sprout Social"))  # handed off, and the socket closed before a word played
     convo.take_job("j1")
-    assert (convo.job, convo.start, convo.mock) == ("j1", True, None)
+    assert (convo.job, convo.start) == ("j1", True)
     assert (convo.mode, convo.row_mode) == ("checkin", "mock")  # the saved row is a mock. Its waits stay a check-in's
-    convo.add("wren", "Hi, I'm Wren, an AI.")
-    convo.start = False
-    convo.take_job("j2")
+    convo.start = False  # they put it off, or a crisis came first, and nothing is saved yet
+    convo.take_job("j1")
     assert (convo.job, convo.start) == ("j1", False)
+
+
+def test_a_job_named_again_never_touches_an_interview_under_way():
+    # POST /turn names it too, while the voice socket that handed off hasn't saved what they heard.
+    convo = Conversation("s1", USER, "checkin", "UTC")
+    convo.take_job("j1")
+    convo.mock = mock = Mock(1, "Dana", "recruiter", Target("Sprout Social"))
+    convo.take_job("j1")
+    assert convo.mock is mock
+
+
+def test_after_a_restart_the_session_still_knows_its_job_and_never_opens_again():
+    convo = Conversation("s1", USER, "checkin", "UTC", turns=[HistoryTurn("s1:t01", "wren", "Hi, I'm Wren, an AI.")])
+    convo.take_job("j1")
+    assert (convo.job, convo.start) == ("j1", False)
+
+
+def test_an_unheard_hand_off_goes_when_its_opening_is_said_again():
+    mock = Mock(1, "Dana", "recruiter", Target("Sprout Social"))
+    for start, turns, kept in ((True, [], False), (False, [], True), (True, [HistoryTurn("s1:t01", "wren", "Hi.")], True)):
+        convo = Conversation("s1", USER, "checkin", "UTC", turns=turns, mock=mock, job="j1", start=start)
+        convo.reopen()
+        assert (convo.mock is mock) is kept
 
 
 def test_history_turn_record_marks_interruptions_only_when_true():
@@ -118,6 +139,10 @@ def test_records_carry_the_mock_and_the_role_only_when_set():
     assert convo.add("wren", "Stepping out.").record() == {"id": "s1:t03", "speaker": "wren", "text": "Stepping out."}
     assert convo.add("wren", "Why sales?", mock=1, in_role=True, q=2).record() == {
         "id": "s1:t04", "speaker": "wren", "text": "Why sales?", "mock": 1, "as": "interviewer", "q": 2,
+    }
+    assert convo.add("wren", "What was your", True, mock=1, in_role=True, asked="What was your part in it?").record() == {
+        "id": "s1:t05", "speaker": "wren", "text": "What was your", "interrupted": True, "mock": 1, "as": "interviewer",
+        "asked": "What was your part in it?",
     }
 
 

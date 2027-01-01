@@ -62,9 +62,11 @@ def test_a_practice_session_that_began_with_memory_off_is_saved_as_a_mock():
 def test_saved_turns_come_back_with_their_mock_and_role():
     turns = _history([
         {"id": "s:t01", "speaker": "wren", "text": "Why Sprout?", "mock": 1, "as": "interviewer", "q": 2},
-        {"id": "s:t02", "speaker": "user", "text": "Because.", "mock": "x"},
+        {"id": "s:t02", "speaker": "user", "text": "Because.", "mock": "x", "asked": 7},
+        {"id": "s:t03", "speaker": "wren", "text": "What was", "mock": 1, "as": "interviewer", "asked": "What was hard?"},
     ])
-    assert [(t.mock, t.in_role, t.q) for t in turns] == [(1, True, 2), (None, False, None)]
+    assert [(t.mock, t.in_role, t.q, t.asked) for t in turns] == [
+        (1, True, 2, None), (None, False, None, None), (1, True, None, "What was hard?")]
 
 
 def test_saved_turns_from_before_mocks_come_back_as_they_were():
