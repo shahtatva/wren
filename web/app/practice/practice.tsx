@@ -91,10 +91,10 @@ export function PracticePage() {
 
   const saved = (job: Job) => (job.planned ? COPY.planned : COPY.notPlanned);
   const without = (jobs: Job[], id: string) => jobs.filter((job) => job.id !== id);
-  /** from: the interview it was added from, whose row it takes. */
+  /** from: the interview it was added from, whose row it takes. An error in the form means the last try failed. */
   const add = (fields: JobFields, from: string | null) =>
     change(
-      () => jobsApi.add(fields),
+      () => jobsApi.add(fields, page.state === "ready" ? page.practice.jobs.map((job) => job.id) : [], form.error !== null),
       ({ jobs, interviews }, job) => ({ jobs: job ? [job, ...jobs] : jobs, interviews: interviews.filter((entry) => entry.id !== from) }),
       saved,
       from !== null,

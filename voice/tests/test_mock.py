@@ -17,6 +17,7 @@ from app.mock import (
     Target,
     asks_back,
     declines_start,
+    instead,
     interviewer_name,
     interviewer_title,
     is_crisis,
@@ -28,6 +29,7 @@ from app.mock import (
     upcoming,
 )
 from app.questions import standard_questions
+from app.voice import clock
 
 SPROUT = PipelineEntry("Sprout Social", "BDR", "recruiter screen", date(2026, 10, 16), time(11, 0), None)
 TESS = PipelineEntry("Tessellate", None, "panel", date(2026, 10, 20), None, "four interviewers")
@@ -191,9 +193,28 @@ def test_words_that_ask_for_something_else_decline_the_start(text):
     "Can't wait.", "No problem, go ahead.", "", "Sounds good, let's begin.", "Yes, I'm ready to start.", "I\u2019m good to go.",
     "Hi Dana, nice to meet you.", "Hi Prea, I'm Maya Chen. Thanks for having me.", "Hey Wren, yes, I'm ready, let's get started.",
     "Let's do the interview.", "Bring it on!", "Great to meet you, Dana. How are you?",
+    # Said back to a hello, or to being talked over.
+    "I'm good, thanks. How are you?", "Hi, I'm doing well, thank you.", "Good, thanks.", "Got it, thanks.", "Go for it.",
+    "Happy to be here.", "Hi, this is Maya.", "Hi, can you hear me?", "Yes, I am.", "Sorry, go ahead.",
+    "Sorry about that, go ahead.", "Hey, how's it going?", "Hi Dana, I'm good, and you?", "Yes, I can hear you.",
 ])
 def test_a_greeting_or_a_yes_starts(text):
     assert not declines_start(text)
+
+
+@pytest.mark.parametrize("words", [
+    "Hi Wren " * 700 + "zebra", "I'm Maya " * 600 + "zebra", "so good " * 700 + "zebra", "Good, thanks. " * 400 + "zebra",
+    "okay " * 1100 + "zebra", "let me think " * 450 + "zebra", "go ahead " * 650 + "zebra", "." * 5990 + "z", " ,?" * 2000 + "z",
+    # One word, as far as the word limit knows.
+    "ok." * 1990 + "z", "sorry," * 990 + "z", "hm." * 1990 + "z", "can you" + " " * 5900 + "z", "I didn't hear" + "," * 5900 + "z",
+    "skip" + "." * 5900 + "z",
+])
+def test_no_message_keeps_the_server_busy(words):
+    # Every session shares one thread, so a pattern that tries each way to read a long message stops them all. The
+    # longest message the server takes is 6,000 characters.
+    start = clock.now()
+    assert declines_start(words) and instead(words) is None and step_out_reason(words) is None
+    assert clock.now() - start < 0.5
 
 
 @pytest.mark.parametrize("raw, plain", [
@@ -249,6 +270,11 @@ def test_a_mock_with_no_plan_asks_the_standard_questions_for_its_stage(stage):
     "Do you mean at work?", "Sorry, can you repeat that?", "Repeat the question, please.", "Could you rephrase it.",
     "Sorry, say that again.", "Come again.", "Sorry, come again.", "Pardon.", "I didn\u2019t catch that.",
     "Wait, what was the question.",
+    # Speech-to-text doesn't always hear the question mark, and these never have one.
+    "Go ahead and repeat it.", "Sorry, I didn't hear that.", "I didn't hear the question.", "I didn't get that.", "I did not catch that.",
+    "I couldn't hear you.", "I can\u2019t hear you.", "Say it again.", "One more time, please.", "Sorry, I missed that.",
+    "What was that.", "You cut out there.", "I don't understand the question.", "I don't understand.",
+    "I'm not sure what you mean.", "Sorry, I'm not sure what you're asking.", "I didn't quite catch the last part.",
 ])
 def test_asking_something_back_is_caught(text):
     assert asks_back(text)
@@ -259,6 +285,11 @@ def test_asking_something_back_is_caught(text):
     "Most of my quota came from repeat business.",  # a sales answer, not a request
     "I kept the repeat customers happy.",
     "They'd come again every week.",
+    # Each of these got the same question back, every time.
+    "I'd repeat the test until it passed.", "I had to repeat the process for three regions.", "I got repeat referrals from them.",
+    "I had to rephrase the whole email.", "I'd say that again to any customer.",
+    "I didn't get the job.", "I didn't hear back from them.", "I missed that quarter.", "I didn't understand it, so I asked for help.",
+    "I don't understand people who never call back.", "We cut out two steps.",
     "I led the donor project, and we cut churn by fifteen percent, which I loved, you know?",  # past 12 words
     "",
 ])
@@ -273,6 +304,37 @@ def test_an_answer_is_not_asking_back(text):
 ])
 def test_right_after_asking_back_only_a_real_question_counts(text, still):
     assert asks_back(text) and asks_back(text, again=True) is still
+
+
+@pytest.mark.parametrize("text, what", [
+    *((text, "time") for text in (
+        "Let me think about that for a second.", "Let me think.", "Hmm, let me see.", "Give me a second.", "One moment, please.",
+        "Can I have a second to think?", "Could I take a moment to think about that?", "I need a minute.", "Hold on.",
+        "Sorry, just a second.", "That's a good question.", "Good question. Let me think.", "Hmm.", "Um.",
+        "Hold on a second.", "Hang on a sec.", "Okay, give me a minute to think of an example.", "Do you mind if I take a second?", "Bear with me.",
+    )),
+    *((text, "skip") for text in (
+        "Can we skip this one?", "Can we please move on to the next question?", "Skip this one.", "Could we move on?",
+        "Next question, please.", "I'd rather skip that one.", "Pass.", "I don't have an example. Can we skip it?",
+        "Let's move on.", "Can I pass on this question?", "I'd like to go to the next question.", "I don't know, can we come back to that?",
+        "Go to the next question.", "Can you ask me another question?", "Ask me something else.",
+    )),
+    *((text, "go_ahead") for text in (
+        "Sorry, go ahead.", "Go ahead.", "Oh, sorry.", "No, go on.", "Sorry, I didn't mean to interrupt.", "Sorry about that. Please continue.",
+        "My bad, keep going.", "Sorry for cutting you off, go ahead.",
+    )),
+    ("Sorry, can you repeat that?", "asked_back"), ("Hold on, can you repeat that?", "asked_back"), ("Do you mean at work?", "asked_back"),
+    # Answers, and what people say on the way into one.
+    *((text, None) for text in (
+        "I'd like to move on.",  # why they're leaving
+        "I want to move on to something bigger.", "I'd skip the small talk and ask about the problem.", "Let me think, probably the Acme deal.",
+        "I asked for a second chance.", "I gave her a minute to think.", "Show them we care, then move on.", "I told them to go ahead.",
+        "I kept going.", "Yeah.", "No.", "Okay.", "I don't know.", "About a minute per call.", "The next question I ask is about budget.", "",
+        "A little bit, yeah.", "I think so, yeah.", "A minute.", "I see it.", "I have a minute per call.",
+    )),
+])
+def test_what_they_say_instead_of_answering(text, what):
+    assert instead(text) == what
 
 
 def test_interviewer_names_are_invented_and_stable():

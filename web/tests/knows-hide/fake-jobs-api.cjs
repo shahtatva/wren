@@ -15,6 +15,7 @@ function reset(changes = {}) {
     interviews: { A: [INTERVIEW], B: [{ ...INTERVIEW, id: "int-b", company: "B-COMPANY" }] },
     loads: 0,
     writes: [],
+    adds: [], // what each add was told: the ids already on the list, and whether it's a second try
     plans: true, // whether planning works
     down: false, // nothing answers
     hold: false, // an add waits for release()
@@ -34,9 +35,10 @@ const jobsApi = {
     state.loads++;
     return state.down ? FAILED : { ok: true, value: list(state.who) };
   },
-  async add(fields) {
+  async add(fields, had, again) {
     const { who } = state;
     state.writes.push(["add", who, fields]);
+    state.adds.push({ had, again });
     if (state.hold) await new Promise((resolve) => (state.release = resolve));
     if (state.down) return FAILED;
     const job = { id: `job-${state.writes.length + 1}`, ...fields, questions: 5, planned: state.plans, next_date: null, next_time: null };

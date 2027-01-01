@@ -32,8 +32,9 @@ The questions are planned (app/mock.py), and the code asks them, word for word. 
 model call only reacts to an answer, and after the first answer to a question it can ask one
 follow-up, or write [move on]. The code keeps one sentence that asks nothing and that one
 follow-up (_one_reaction), then asks the next planned question if there was no follow-up. When
-they ask something back, it's one sentence, then the question they're on again. A planned
-question's line carries its number (Spoken.q), so the next turn finds its place in the saved lines.
+they ask something back, it's one sentence, then the question they're on again. Asking for a moment, asking
+to skip, and "Sorry, go ahead." get a line from the code (_scripted). A planned question's line carries
+its number (Spoken.q), so the next turn finds its place in the saved lines.
 
 A session can open on a mock, for the job the Practice page named (Conversation.job). Wren says
 who it is and hands off, with no model call. Until that mock has begun, their next words open it
@@ -75,9 +76,9 @@ from zoneinfo import ZoneInfo
 from app.conversation import Conversation, HistoryTurn, Retrieved
 from app.memory.types import FeedbackNote, PipelineEntry, Profile, SearchHit
 from app.mock import (
-    AGAIN_LEAD, GENERAL, NEXT_LEAD, STEP_BACK_IN, STEP_IN, STEP_OUT, Cue, CueFilter, Mock, Place, Target, asks_back,
-    declines_start, interviewer_name, interviewer_title, is_crisis, opening_lines, place_in, plain_company,
-    resolve_target, same_company, step_out_reason,
+    AGAIN_LEAD, FINE_LEAD, GENERAL, NEXT_LEAD, STEP_BACK_IN, STEP_IN, STEP_OUT, TIME_LINE, Cue, CueFilter, Mock, Place,
+    Target, declines_start, instead, interviewer_name, interviewer_title, is_crisis, misses_it, opening_lines, place_in,
+    plain_company, resolve_target, same_company, step_out_reason,
 )
 from app.opener import Lead, choose_lead, fixed_line
 from app.questions import asks
@@ -496,16 +497,18 @@ def _candidate(profile: Profile | None) -> str:
     return " ".join(part if ends_a_sentence(part) else f"{part}." for part in parts) or "not given"
 
 
-Step = Literal["first_answer", "later_answer", "asked_back", "past_the_closer"]
+Step = Literal["first_answer", "later_answer", "asked_back", "past_the_closer"]  # the model reacts (_NEXT_STEP)
+Scripted = Literal["time", "skip", "go_ahead"]  # the code answers (_scripted)
 
 
-def _step(mock: Mock, place: Place, user_text: str) -> Step:
-    """What the interviewer does with these words, from where the mock is."""
+def _step(mock: Mock, place: Place, user_text: str) -> Step | Scripted:
+    """What the interviewer does with these words, from where the mock is. At the closer it's their turn to ask, so
+    only a moment to think, or not having heard it, keeps it open."""
+    said = instead(user_text, again=place.instead == "asked_back")
     if place.question >= mock.closer:
-        return "past_the_closer"
-    if asks_back(user_text, again=place.asked_back):
-        return "asked_back"
-    return "later_answer" if place.since else "first_answer"
+        missed = not place.since and (said == "go_ahead" or (said == "asked_back" and misses_it(user_text)))
+        return said if said == "time" or missed else "past_the_closer"
+    return said or ("later_answer" if place.since else "first_answer")
 
 
 # What a reaction is. The examples differ in shape on purpose: given one, every reaction came back in its shape.
@@ -546,6 +549,8 @@ def build_interviewer_messages(convo: Conversation, user_text: str) -> list[dict
     assert mock is not None, "only a conversation with a mock has an interviewer"
     turns = _mock_turns(convo, mock)
     place = place_in(mock, turns)
+    step = _step(mock, place, user_text)
+    assert step in _NEXT_STEP, "the code answers the others itself"
     n = max(place.question, 1)
     target = mock.target
     system = _prompt("interviewer.md").format(
@@ -560,7 +565,7 @@ def build_interviewer_messages(convo: Conversation, user_text: str) -> list[dict
         candidate=_candidate(convo.background.profile),
         question=mock.line(n),
         shows="Nothing. It's their turn to ask." if n == mock.closer else mock.questions[n - 1].shows,
-        next_step=_NEXT_STEP[_step(mock, place, user_text)],
+        next_step=_NEXT_STEP[step],
     )
     messages = [{"role": "system", "content": system}, {"role": "user", "content": INTERVIEW_START}]
     messages += [_message(turn, mark_role=False) for turn in turns]
@@ -640,8 +645,9 @@ async def _interview(
     """The user's words while the interviewer has the floor. The code checks them first, and ends a mock
     that runs two turns past its closer. If neither stops it, the interviewer reacts in role, and can hand
     the floor back with [step out]. Unless it asked a follow-up, the code then asks the next planned
-    question, or the one they're on again when they asked something back. When Wren takes the floor back,
-    it says so, then answers with the mock in view."""
+    question, or the one they're on again when they asked something back. Words that only want a moment, a skip
+    or the question again are the code's to answer (_scripted). When Wren takes the floor back, it says so, then
+    answers with the mock in view."""
     place = place_in(mock, _mock_turns(convo, mock))  # before this turn
     step = _step(mock, place, user_text)
     closed = step == "past_the_closer"
@@ -653,6 +659,10 @@ async def _interview(
                 yield spoken
             return
         reason = "pause"
+    if reason is None and (scripted := _scripted(mock, place, step)):
+        for spoken in scripted:
+            yield spoken
+        return
     if reason is None:
         cues, said = CueFilter(), []
         lead = AGAIN_LEAD if step == "asked_back" else NEXT_LEAD
@@ -695,6 +705,20 @@ def _first_question(mock: Mock, place: Place) -> list[Spoken]:
     """The interviewer's opening lines: its introduction, unless they've heard some of it, then question one."""
     introduction = [] if place.introduced else [Spoken(mock.introduction(), mock=mock.id)]
     return [*introduction, Spoken(mock.line(1), mock=mock.id, q=1)]
+
+
+def _scripted(mock: Mock, place: Place, step: Step | Scripted) -> list[Spoken]:
+    """What the interviewer says to words that need no model: a moment to think, the next question when they skip one,
+    or the question they cut in on, whole. Empty for any other step."""
+    if step == "time":
+        return [Spoken(TIME_LINE, mock=mock.id)]
+    if step == "skip":
+        line, q = mock.line(place.question + 1), place.question + 1
+    elif step == "go_ahead":
+        line, q = place.asking(mock)
+    else:
+        return []
+    return [Spoken(FINE_LEAD, mock=mock.id), Spoken(line, mock=mock.id, q=q)]
 
 
 async def _one_reaction(

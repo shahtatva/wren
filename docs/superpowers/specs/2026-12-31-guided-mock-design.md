@@ -141,7 +141,12 @@ What ended up different from the design above:
 - **The model says when to move on,** with a `[move on]` cue. Told only to react, it kept asking questions of its own. The code drops any question that isn't a follow-up on the answer.
 - **Replies aren't held until they're whole.** The code checks them a sentence at a time, so the first one plays at once.
 - **A long answer that never settles on one thing** gets "which matters most to you?", even when every part is in it somewhere.
-- **A question back is answered, then the same question is asked again.** "Can you repeat that?" isn't an answer.
+- **Only an answer uses up a question or its follow-up.**
+  - Something asked back ("Can you repeat that?", "I didn't hear that") is answered, then the same question is asked again.
+  - "Let me think" gets "Take your time."
+  - "Can we skip this one?" goes to the next planned question.
+  - "Sorry, go ahead." gets the question again, whole.
+  - The code knows these by their words, in short messages only. A wording it doesn't know is taken as an answer.
 - **A follow-up they cut off is asked again whole,** and it still counts as the one follow-up.
 - **Before the first question, only a greeting or a yes goes on.** Anything else goes to Wren, so "hold on, not now" never starts an interview.
 - **If one planned question fails its checks twice,** the standard one in its place is used, not a whole standard set.

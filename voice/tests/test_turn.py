@@ -374,6 +374,14 @@ def test_the_persona_card_tells_the_truth_about_the_app():
     assert "They can still type" in content
 
 
+def test_the_persona_card_knows_where_a_job_goes():
+    # Asked where a job posting goes, Wren said "Paste the posting text here" (2027-01-01). In the chat it isn't saved,
+    # and no questions are planned from it.
+    content = " ".join(build_messages(conversation(), "hi", [], NOW, Tuning())[0]["content"].split())
+    assert "On the Practice page, opened from the home page, they can add a job and paste its description." in content
+    assert "never ask for one in the chat" in content
+
+
 def test_the_persona_card_says_how_signing_out_works():
     # The owner's live check, 2026-12-19: asked "Can you sign me out?", Wren said to close the page. The page has a
     # Sign out button, and closing it keeps them signed in: the sign-in lives on in the browser (web/lib/auth.ts).
@@ -663,6 +671,14 @@ def say(convo: Conversation, text: str | None, *replies) -> tuple[list, Scripted
      ["So you'd greet them, walk through the demo, and then close.", PLAN[1].text], 2),
     (1, "I ran a store.", [['You asked her, "What would help?" [move on]']], ['You asked her, "What would help?"', PLAN[1].text], 2),
     (1, "I ran a store.", [["What was the hardest part? [move on]"]], ["What was the hardest part?"], None),
+    # Words that aren't an answer never use the question up, and the code answers them with no model call.
+    (2, "Let me think about that for a second.", [], ["Take your time."], None),
+    (2, "Sorry, go ahead.", [], ["No problem.", PLAN[1].text], 2),
+    (2, "Can we skip this one?", [], ["No problem.", PLAN[2].text], 3),
+    (4, "Can we please move on to the next question?", [], ["No problem.", CLOSER], 5),
+    (5, "Hmm, let me think.", [], ["Take your time."], None),
+    (5, "Sorry, I didn't hear that.", [["No problem."]], ["No problem.", CLOSER], 5),
+    (5, "Sorry, go ahead.", [], ["No problem.", CLOSER], 5),
     # The interviewer has only said hello: a greeting back goes on, and they still get question one.
     (0, f"Hi {SPROUT_MOCK.name}, nice to meet you.", [], [SPROUT_MOCK.introduction(), PLAN[0].text], 1),
 ])
@@ -703,6 +719,46 @@ def test_a_follow_up_they_half_heard_is_asked_again_whole():
     out, _, _ = say(convo, "Sorry, can you repeat that?", ["Sure."])
     assert out == ["Sure.", "What was your part in it?"] and out[-1].q is None
     assert say(convo, "I ran it.", ["So you ran it."])[0] == ["So you ran it.", PLAN[2].text]
+
+
+@pytest.mark.parametrize("words, replies, said", [
+    ("Sorry, I didn't hear that.", [["No problem. ", "What goes on your list?"]], ["No problem.", "What goes on it?"]),
+    ("I don't understand the question.", [["Any list is fine."]], ["Any list is fine.", "What goes on it?"]),
+    ("Sorry, go ahead.", [], ["No problem.", "What goes on it?"]),
+    ("Let me think about that for a second.", [], ["Take your time."]),
+])
+def test_missing_a_follow_up_or_thinking_about_it_doesnt_use_it_up(words, replies, said):
+    convo = followed_up(2)
+    assert say(convo, words, *replies)[0] == said
+    assert say(convo, "Calls first.", ["So calls come first."])[0] == ["So calls come first.", PLAN[2].text]
+
+
+def test_thinking_out_loud_leaves_a_question_its_follow_up():
+    convo = in_mock(2)
+    for words in ("That's a good question.", "Let me think."):
+        assert say(convo, words)[0] == ["Take your time."]
+    assert say(convo, "I like people.", ["What about calls?"])[0] == ["What about calls?"]
+
+
+def test_a_question_they_cut_in_on_is_asked_again_once_they_say_go_ahead():
+    convo = in_mock(1)
+    convo.add("user", "I ran a store.", mock=1)
+    convo.add("wren", f"Okay. {' '.join(PLAN[1].text.split()[:2])}", interrupted=True, mock=1, in_role=True, q=2)
+    out, _, _ = say(convo, "Sorry, go ahead.")
+    assert out == ["No problem.", PLAN[1].text] and out[-1].q == 2
+
+
+def test_skipping_a_follow_up_goes_to_the_next_planned_question():
+    out, _, _ = say(followed_up(2), "Can we skip this one?")
+    assert out == ["No problem.", PLAN[2].text] and out[-1].q == 3
+
+
+def test_thinking_at_the_closer_never_ends_the_interview():
+    convo = in_mock(5)
+    for words in ("Let me think.", "Hmm.", "Give me a second."):
+        assert say(convo, words)[0] == ["Take your time."]
+    out, _, _ = say(convo, "What's the team like?", ["It's a small team."])
+    assert out == ["It's a small team."] and convo.mock.on
 
 
 def test_an_answer_said_like_a_question_gets_the_question_back_once():

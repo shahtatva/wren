@@ -20,9 +20,21 @@ export class JobsApi extends PageApi {
     return this.call("GET", "/jobs");
   }
 
-  /** Takes a few seconds: the server plans the questions before it answers. */
-  add(fields: JobFields): Promise<Outcome<Job>> {
-    return this.call("POST", "/jobs", fields);
+  /** Takes a few seconds: the server plans the questions before it answers. A phone that locks meanwhile loses the
+   * answer, not the job, so a failure looks for the job on the list before it's called one. had: the ids that were on
+   * the list before. again: the last try failed too, so look first, or the job could be saved twice. */
+  async add(fields: JobFields, had: readonly string[] = [], again = false): Promise<Outcome<Job>> {
+    const there = again ? await this.added(fields, had) : null;
+    if (there) return there;
+    const outcome = await this.call<Job>("POST", "/jobs", fields);
+    return outcome.ok || outcome.reason !== "failed" ? outcome : ((await this.added(fields, had)) ?? outcome);
+  }
+
+  private async added(fields: JobFields, had: readonly string[]): Promise<Outcome<Job> | null> {
+    const list = await this.load();
+    const same = (job: Job) => (Object.keys(fields) as (keyof JobFields)[]).every((name) => job[name] === fields[name]);
+    const job = list.ok ? list.value.jobs.find((job) => !had.includes(job.id) && same(job)) : undefined;
+    return job ? { ok: true, value: job } : null;
   }
 
   edit(id: string, fields: JobFields): Promise<Outcome<Job>> {

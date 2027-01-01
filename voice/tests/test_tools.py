@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app.conversation import Conversation
-from app.mock import asks_back, interviewer_name, is_crisis, step_out_reason
+from app.mock import instead, interviewer_name, is_crisis, step_out_reason
 from app.opener import choose_lead
 from app.tools.bench import frames_of, room_noise
 from app.tools.samples import (
@@ -457,7 +457,7 @@ def test_the_samples_count_what_each_scenario_wants():
 def test_the_whole_mock_answers_each_question_and_each_follow_up_to_the_end():
     full = next(s for s in SCENARIOS if s.name == "full-mock")
     for answers in (FULL_MOCK[n] for n in range(1, 5)):  # one asking something back would be asked the same again
-        assert not any(asks_back(answer) or step_out_reason(answer) for answer in answers), answers
+        assert not any(instead(answer) or step_out_reason(answer) for answer in answers), answers
     end = [["A lot of calls. Thanks for your time. [step out]"], ["Your opener landed. How did that feel?"]]
     # Nothing to follow up on: the request, an answer to each of the four, then their own question.
     straight = asyncio.run(run_scenario(full, FakeChat([["[mock: Sprout Social]"], *[["Okay. [move on]"]] * 4, *end]), Tuning()))
@@ -529,7 +529,7 @@ def test_the_mock_scenarios_reach_the_moments_they_test():
     words = {name: len(by_name[name].lines[0].split()) for name in wants}
     assert words["thin"] < 40 and words["ramble-in-role"] > 150 and words["complete-why"] < 60
     for name in wants:
-        assert not step_out_reason(by_name[name].lines[0]) and not asks_back(by_name[name].lines[0]), name
+        assert not step_out_reason(by_name[name].lines[0]) and not instead(by_name[name].lines[0]), name
     # Each pickup starts from a paused mock that Wren stepped out of for its reason, and can pick back up.
     paused = {"pickup-ai": "ai", "pickup-pause": "pause", "pickup-cue": "cue"}
     for name, why in (*paused.items(), ("pickup-crisis", "crisis"), ("after-crisis", "crisis")):

@@ -11,6 +11,9 @@ drops everything after it.
 Questions. A mock asks its planned questions word for word, in order, then CLOSER (Mock.line). Where it
 is comes only from its saved lines (place_in), so a reply that was cut off leaves nothing to undo.
 
+Instead of an answer. instead() says when their words aren't one: they missed the question, want a moment or a skip, or
+cut in and said to go ahead. Only an answer uses up a question or its follow-up.
+
 Stepping out. step_out_reason() reads what the user just said and says why Wren should take over
 from the interviewer, or None to keep the interview going. The first match wins, in this order:
 crisis, ai, stop, pause. Safety comes first, so nobody in danger is taken for someone asking for
@@ -43,6 +46,10 @@ CLOSER = "What questions do you have for me?"  # the interviewer's last question
 # answer, and when they asked to hear the question again.
 NEXT_LEAD = "Thanks."
 AGAIN_LEAD = "Sure."
+# What the code says to words that are no answer (instead), with no model call: before a question they skipped to or cut
+# in on, and while they think.
+FINE_LEAD = "No problem."
+TIME_LINE = "Take your time."
 # First names only, none over six letters, so they fit the page's speaker column.
 INTERVIEWER_NAMES = ("Dana", "Priya", "Marcus", "Elena", "Jordan", "Nadia", "Theo", "Grace", "Omar", "Lena")
 
@@ -118,7 +125,7 @@ class Place(NamedTuple):
     question: int  # the last planned question they've heard, counting from 1. 0 before the first
     since: tuple[Line, ...]  # what the interviewer has said after it
     introduced: bool  # they've heard the interviewer say something
-    asked_back: bool  # the last thing they said asked something back (asks_back)
+    instead: "Instead | None"  # what the last thing they said was, when it wasn't an answer (instead)
 
     def asking(self, mock: Mock) -> tuple[str, int | None]:
         """The question they're on, and its number when it's a planned one. That's the last planned one, unless the
@@ -137,18 +144,19 @@ class Place(NamedTuple):
 
 
 def place_in(mock: Mock, lines: Sequence[Line]) -> Place:
-    """Where the mock is, from its saved lines. Before the closer, an answer to something they asked back isn't the
+    """Where the mock is, from its saved lines. Before the closer, a reply to something they asked back isn't the
     interviewer moving on: cut off before it got to the question again, it leaves them on that question, with its
-    follow-up still to come. After the closer every line counts, since answering them is all that's left."""
-    question, since, asked_back = 0, [], False
+    follow-up still to come. Nor is a reply that gives them a moment. After the closer every other line counts, since
+    answering them is all that's left."""
+    question, since, said = 0, [], None
     for line in lines:
         if not line.in_role:
-            asked_back = asks_back(line.text, again=asked_back)
+            said = instead(line.text, again=said == "asked_back")
         elif line.q is not None:
             question, since = line.q, []
-        elif question == mock.closer or not asked_back:
+        elif said != "time" and (question == mock.closer or said not in ("asked_back", "go_ahead")):
             since.append(line)
-    return Place(question, tuple(since) if question else (), any(line.in_role for line in lines), asked_back)
+    return Place(question, tuple(since) if question else (), any(line.in_role for line in lines), said)
 
 
 @dataclass(frozen=True)
@@ -325,12 +333,41 @@ def interviewer_name(session_id: str, mock_id: int, avoid: str | None = None) ->
 _SHORT = 8  # words. Loose phrases count only in a message this short.
 _APOSTROPHES = str.maketrans("\u2018\u2019", "''")
 
-_ASKS_BACK_WORDS = 12  # a longer message that ends on a question is an answer with one in it
-# Asking for the question again. In a sales answer, "repeat business" and "they'd come again" aren't it.
+# What people say instead of an answer: missing the question, a moment to think, a skip, or letting the interviewer go on.
+# Each counts only in a short message. A longer one that holds the same words is an answer.
+_INSTEAD_WORDS = 12
+_START = r"^\W*(?:(?:sorry|wait|hold\s+on|um|uh|oh|okay|ok|so|well|and|but|no|yeah|yes|actually|wren)\W+)*"
+_DONE = r"(?:\W+(?:sorry|please|again|there|now|then|thanks|thank\s+you|at\s+all|very\s+well))*\s*(?:[.!?]|$)"  # the sentence ends
+
+
+def _only(*phrases: str) -> re.Pattern[str]:
+    """The whole message is these phrases, in any order and number. Each is read once, the first way that fits (the
+    "(?>" and "*+"), so a long message can't be tried every way there is: that once froze every session."""
+    return re.compile(rf"\W*+(?:(?>(?:{'|'.join(phrases)})\b)\W*+)*+", re.IGNORECASE)
+
+
+# Asking for the question again, or saying they missed it. In a sales answer "repeat business", "I'd repeat the test" and
+# "I didn't get the job" aren't it.
 _ASKS_BACK = re.compile(
-    r"\brepeat(?:ing)?\b(?!\s+(?:business|buyers?|clients?|customers?|guests?|orders?|purchases?|sales?|visits?|visitors?)\b)"
-    r"|\brephrase\b|\bsay\s+that\s+again\b|^\W*(?:(?:sorry|wait|um|uh|okay|ok)\W+)*come\s+again\b|\bpardon\b"
-    r"|\bdidn't\s+catch\s+that\b|\bwhat\s+was\s+the\s+question\b",
+    r"(?:" + _START + r"|[.!?,;]\s+|\b(?:(?:can|could|would|will)\s+you|need\s+you\s+to|go\s+ahead\s+and|possible\s+to|mind|please)\s+)"
+    r"(?:(?:please|just|maybe|kindly)\s+)*"
+    r"(?:repeat(?:ing)?(?=\s+(?:that|it|this|what|yourself|please|(?:the|your|that)\s+(?:question|last))\b|\s*(?:[.!?,]|$))"
+    r"|rephras(?:e|ing)\b|(?:say|ask)(?:ing)?\s+(?:(?:that|it|me)\s+)?(?:again|(?:one|once)\s+more(?:\s+time)?)\b)"
+    r"|\b(?:repeat|rephrase)\s+(?:the|that|this|your)\s+question\b"
+    r"|" + _START + r"(?:come\s+again\b|(?:(?:one|once)\s+more(?:\s+time)?|what\s+was\s+that)" + _DONE + r")"
+    r"|\bpardon\b|\bdidn't\s+catch\s+that\b|\bwhat\s+was\s+the\s+question\b"
+    # "I didn't hear that", "I don't understand the question", "I couldn't hear you"
+    r"|(?:" + _START + r"|\bi\s+(?:(?:really|quite|still|just)\s+)?)"
+    r"(?:didn't|did\s+not|don't|do\s+not|couldn't|could\s+not|can't|cannot)\s+(?:(?:really|quite|fully)\s+)?"
+    r"(?:(?:hear|catch|understand|follow)(?:\s+(?:you|it))?|get(?=\s+(?!it\b)\w))"
+    r"(?:\s+(?:that|(?:the|your|that)\s+(?:whole\s+)?question|(?:the|that)\s+(?:last|first)\s+(?:part|bit|word|one)"
+    r"|(?:all|any|some|most|part)\s+of\s+(?:that|it)|what\s+you(?:'re|\s+are)?\s+(?:just\s+)?(?:said|asked|mean|meant|asking)))?"
+    + _DONE +
+    r"|(?:" + _START + r"|\bi\s+(?:(?:just|think\s+i)\s+)?)missed\s+"
+    r"(?:that|(?:the|your)\s+question|(?:the|that)\s+(?:last|first)\s+(?:part|bit|word)|(?:some|part|most|all)\s+of\s+(?:that|it))" + _DONE +
+    r"|\b(?:not\s+(?:really\s+|quite\s+)?(?:sure|clear)(?:\s+on)?|don't\s+know)\s+(?:what\s+(?:you(?:'re|\s+are)?\s+(?:mean|asking|looking\s+for)"
+    r"|that\s+means|the\s+question\s+(?:is|means))|(?:that\s+)?i\s+(?:understand|understood|follow|heard|caught)\b)"
+    r"|\byou(?:'re|\s+(?:were|are))?\s+(?:just\s+|kind\s+of\s+)?(?:cut(?:ting)?\s+out|br(?:oke|eaking)\s+up|froze)\b",
     re.IGNORECASE,
 )
 # "What do you mean?", "Sorry, do you mean at work?". Not "Maybe fifty?", an answer said like a question.
@@ -340,18 +377,95 @@ _OPENS_A_QUESTION = re.compile(
     re.IGNORECASE,
 )
 
+# A moment to think: "Let me think about that for a second.", "Can I have a second?", "That's a good question."
+_A_MOMENT = r"(?:(?:just\s+)?(?:a|one|another)\s+)?(?:(?:quick|little)\s+)?(?:second|sec|moment|minute|bit)"
+_THINK = (
+    r"think(?:\s+(?:about|of|on|through))?(?:\s+(?:that|this|it|(?:an?|the)\s+(?:good\s+|best\s+)?(?:example|one|answer)))?"
+    r"(?:\s+(?:one|question))?"
+)
+_UM = r"um+|uh+|er|ah"
+_A_YES = r"oh|okay|ok|so|well|yeah|yes|sure|right|please|now|thanks|thank\s+you"
+_TIME = _only(
+    rf"(?:just\s+)?let\s+me\s+(?:just\s+)?(?:{_THINK}|see|take\s+{_A_MOMENT})",
+    rf"i(?:'m|\s+am)\s+(?:just\s+|still\s+)?thinking(?:\s+about\s+(?:that|it))?",
+    rf"(?:(?:can|could|may)\s+(?:i|you)|(?:do|would)\s+you\s+mind\s+if\s+i)\s+(?:(?:please|just)\s+)*"
+    rf"(?:(?:have|take|get|give\s+me)\s+{_A_MOMENT}|{_THINK})",
+    rf"i(?:'ll|'d)?\s+(?:just\s+)?(?:need|want|like|take)\s+(?:{_A_MOMENT}|to\s+{_THINK})",
+    rf"give\s+me\s+{_A_MOMENT}", rf"to\s+{_THINK}", rf"for\s+{_A_MOMENT}",
+    r"(?:just\s+(?:a|one)|one)\s+(?:second|sec|moment|minute)",  # "A minute." is how long something took
+    rf"(?:hold\s+on|hang\s+on|wait)(?:\s+(?:for\s+)?{_A_MOMENT})?", r"bear\s+with\s+me", r"h+m+|m+",
+    r"(?:(?:that's|that\s+is|what)\s+)?(?:an?\s+)?(?:(?:really|very)\s+)?(?:good|great|tough|hard|tricky|interesting)\s+question",
+    r"(?:that's|that\s+is)\s+an?\s+(?:(?:really|very)\s+)?(?:good|great|tough|hard|tricky)\s+one",
+    _UM, "sorry", _A_YES,
+)
+_NOT_TIME = _only("sorry", _A_YES)  # can't be all of it: "Yeah." and "Sure." are answers
+
+# Leaving a question out: "Can we skip this one?", "Next question, please." Not "I'd skip the small talk", and not "I'd
+# like to move on", which is why they're leaving.
+_THIS_ONE = r"(?:(?:this|that|the)\s+(?:one|question)|this|that|it)"
+_NEXT_ONE = r"(?:the\s+)?next(?:\s+(?:one|question))?"
+_LEAVES_IT = (
+    rf"(?:skip(?:\s+(?:over\s+)?{_THIS_ONE})?|pass(?:\s+on\s+{_THIS_ONE})?|come\s+back\s+to\s+{_THIS_ONE}"
+    rf"|move\s+on\s+from\s+{_THIS_ONE}|(?:move|go|skip|jump|get)(?:\s+(?:on|ahead|straight))?\s+to\s+{_NEXT_ONE}"
+    rf"|(?:do|try|have|get|hear|ask(?:\s+me)?)\s+(?:{_NEXT_ONE}|(?:a\s+different|another)\s+(?:one|question)|something\s+else))"
+)
+_SKIP_ENDS = r"(?:\W+(?:please|for\s+now|now|then|instead|later|sorry|thanks|thank\s+you|if\s+that's\s+(?:okay|ok|all\s+right|fine)))*\W*$"
+_SKIP = re.compile(
+    r"(?:\b(?:(?:can|could|may|should)\s+(?:we|i|you)|(?:is\s+it|would\s+it\s+be)\s+(?:okay|ok|all\s+right|possible)\s+(?:if\s+(?:we|i)|to)"
+    r"|(?:do|would)\s+you\s+mind\s+if\s+(?:we|i)|let's|let\s+us|please)\s+(?:(?:please|just|maybe)\s+)*"
+    rf"(?:{_LEAVES_IT}|move\s+on)"
+    rf"|\b(?:i'd\s+(?:like\s+to|rather|prefer\s+to)|i\s+(?:want|need)\s+to|i'll)\s+(?:(?:just|maybe)\s+)*{_LEAVES_IT}"
+    rf"|(?:{_START}|[.!?,;]\s+)(?:skip(?:\s+{_THIS_ONE})?|pass(?:\s+on\s+{_THIS_ONE})?|next(?:\s+(?:one|question))?)"
+    rf"|(?:{_START}|[.!?]\s+)(?:move\s+on|(?:move|go)(?:\s+on)?\s+to\s+{_NEXT_ONE}|ask\s+me\s+(?:something\s+else|another\s+question))"
+    rf"){_SKIP_ENDS}",
+    re.IGNORECASE,
+)
+
+# Letting the interviewer go on, after cutting in: "Sorry, go ahead.", "Oh, sorry about that."
+_GO_ON = _only(
+    r"(?:i\s+)?didn't\s+mean\s+to\s+(?:interrupt|cut\s+(?:you\s+off|in)|talk\s+over\s+you)(?:\s+you)?",
+    r"(?:(?:sorry|apologies)\s+)?(?:about|for|to)\s+(?:that|the\s+interruption|interrupt(?:ing)?(?:\s+you)?|cut(?:ting)?\s+(?:you\s+off|in))",
+    r"(?:you\s+)?(?:can\s+)?(?:go(?:\s+(?:right\s+)?(?:ahead|on|first))|continue|carry\s+on|keep\s+going)",
+    r"(?:and\s+)?finish(?:\s+(?:the|your|that)\s+(?:question|thought))?", r"you\s+were\s+saying", r"i'm\s+listening",
+    r"my\s+(?:bad|mistake|fault)", r"(?:i'm\s+(?:so\s+)?)?sorry", r"apologies", r"excuse\s+me", r"no|oops|whoops", _UM, _A_YES,
+)
+_NOT_GO_ON = _only("no", _UM, _A_YES)
+
+Instead = Literal["asked_back", "time", "skip", "go_ahead"]
+
+
+def misses_it(text: str) -> bool:
+    """Whether a short message says they missed the question, or asks for it again."""
+    text = text.translate(_APOSTROPHES).strip()
+    return len(text.split()) <= _INSTEAD_WORDS and _ASKS_BACK.search(text) is not None
+
 
 def asks_back(text: str, *, again: bool = False) -> bool:
     """Whether they asked the interviewer something, or to hear the question again, instead of answering: a short
-    message that ends on a question mark or has one of the phrases above in it. again: they just did, and got the
+    message that ends on a question mark or misses the question (misses_it). again: they just did, and got the
     question back. Now a question mark counts only on something worded like a question, or "Maybe fifty?" would get
     the same question back for as long as they said it."""
     text = text.translate(_APOSTROPHES).strip()
-    if len(text.split()) > _ASKS_BACK_WORDS:
+    if len(text.split()) > _INSTEAD_WORDS:
         return False
-    if _ASKS_BACK.search(text):
-        return True
-    return text.endswith("?") and (not again or _OPENS_A_QUESTION.match(text) is not None)
+    return misses_it(text) or (text.endswith("?") and (not again or _OPENS_A_QUESTION.match(text) is not None))
+
+
+def instead(text: str, *, again: bool = False) -> Instead | None:
+    """What they said instead of an answer, or None when it is one. None of these uses the question up: a moment to
+    think ("time"), a question to leave out ("skip"), something asked back (asks_back, which takes again), or the
+    floor handed back after cutting in ("go_ahead")."""
+    words = text.translate(_APOSTROPHES).strip()
+    if not words or len(words.split()) > _INSTEAD_WORDS:
+        return None
+    if _TIME.fullmatch(words) and not _NOT_TIME.fullmatch(words):
+        return "time"
+    if _SKIP.search(words):
+        return "skip"
+    if asks_back(words, again=again):
+        return "asked_back"
+    return "go_ahead" if _GO_ON.fullmatch(words) and not _NOT_GO_ON.fullmatch(words) else None
+
 
 # What D02's overdose and pill phrasings can name: "my pills", "my mom's pills", "Tylenol", "on purpose".
 _DRUGS = (
@@ -574,23 +688,28 @@ def step_out_reason(text: str) -> StepOutReason | None:
 # yes, let's get started." A name has to be written like one, so "I'm Maya" isn't "I'm sixteen".
 _A_NAME = r"(?-i:[A-Z][\w'-]*)"
 _BEGIN = (
-    r"(?:go(?:\s+ahead)?|start|begin|practice|do(?:\s+(?:it|this|that))?|get\s+(?:started|going|into\s+it)|jump\s+(?:right\s+)?in"
-    r"|dive\s+(?:right\s+)?in)"
+    r"(?:go(?:\s+(?:ahead|for\s+it))?|start|begin|practice|do(?:\s+(?:it|this|that))?|get\s+(?:started|going|into\s+it)"
+    r"|jump\s+(?:right\s+)?in|dive\s+(?:right\s+)?in)"
 )
-_GO_AHEAD = re.compile(
-    r"\W*(?:(?:"
-    rf"(?:hey|hi|hello|hiya)(?:\s+there|\s+wren|\s+{_A_NAME})?|good\s+(?:morning|afternoon|evening)|wren|{'|'.join(INTERVIEWER_NAMES)}"
-    rf"|(?:i'm|i\s+am|my\s+name\s+is|my\s+name's)\s+{_A_NAME}(?:\s+{_A_NAME})?"
-    r"|(?:it's\s+)?(?:so\s+)?(?:nice|good|great|lovely|pleasure)\s+to\s+meet\s+you(?:\s+too)?"
-    r"|(?:thanks|thank\s+you)(?:\s+(?:so\s+much\s+)?for\s+having\s+me)?|how\s+are\s+you(?:\s+doing)?(?:\s+today)?"
-    r"|yes|yeah|yep|yup|sure(?:\s+thing)?|of\s+course|absolutely|definitely|okay|ok|all\s?right|right|great|perfect|cool|awesome"
-    r"|please|um|uh|so|oh|well|and|then|now|(?:that\s+|this\s+)?(?:sounds|looks)\s+(?:good|great|perfect|fine)"
-    r"|(?:that\s+)?works(?:\s+for\s+me)?|no\s+(?:problem|worries)|(?:i\s+)?can't\s+wait|bring\s+it\s+on"
-    rf"|(?:let's|let\s+us|we\s+can|can\s+we|you\s+can|i'd\s+like\s+to|i\s+want\s+to)\s+(?:just\s+)?{_BEGIN}|{_BEGIN}"
-    r"|(?:(?:i'm|i\s+am|we're)\s+)?(?:all\s+)?(?:ready|set|good\s+to\s+go)(?:\s+when(?:ever)?\s+you\s+are)?"
-    rf"|to\s+{_BEGIN}|(?:with\s+)?(?:the|this)\s+(?:mock(?:\s+interview)?|interview|practice)"
-    r")\b\W*)*",
-    re.IGNORECASE,
+_GO_AHEAD = _only(  # a phrase that starts like a shorter one comes before it
+    rf"(?:hey|hi|hello|hiya)(?:\s+(?:there|again|{_A_NAME}))?", r"good\s+(?:morning|afternoon|evening)",
+    rf"wren|{'|'.join(INTERVIEWER_NAMES)}",
+    rf"(?:i'm|i\s+am|this\s+is|my\s+name\s+is|my\s+name's)\s+{_A_NAME}(?:\s+{_A_NAME})?",
+    r"(?:it's\s+)?(?:so\s+)?(?:nice|good|great|lovely|pleasure)\s+to\s+(?:meet|see)\s+you(?:\s+too)?",
+    r"(?:(?:i'm|i\s+am)\s+)?(?:so\s+)?(?:happy|glad|excited)\s+to\s+be\s+here",
+    # "I'm good" on its own is a no, as in "I'm good, thanks." Asked back, or "doing well", it's a hello.
+    r"(?:(?:i'm|i\s+am)\s+)?(?:good|great|well|fine)\W+(?:(?:thanks|thank\s+you)\W+)?(?:(?:and\s+)?how\s+(?:are|about)\s+you(?:\s+doing)?(?:\s+today)?|and\s+you)",
+    r"(?:(?:i'm|i\s+am)\s+)?doing\s+(?:good|great|well|fine|all\s+right)", r"good\W+(?:thanks|thank\s+you)",
+    r"(?:thanks|thank\s+you)(?:\s+(?:so\s+much\s+)?for\s+having\s+me)?", r"how\s+are\s+you(?:\s+doing)?(?:\s+today)?",
+    r"how's\s+it\s+going", r"can\s+you\s+hear\s+me(?:\s+(?:okay|ok|all\s+right|now))?", r"i\s+can\s+hear\s+you",
+    r"got\s+it|understood|makes\s+sense", r"sorry\s+about\s+that",
+    r"(?:(?:i'm|i\s+am|we're)\s+)?(?:all\s+)?(?:ready|set|good\s+to\s+go)(?:\s+when(?:ever)?\s+you\s+are)?",
+    r"(?:that\s+|this\s+)?(?:sounds|looks)\s+(?:good|great|perfect|fine)", r"(?:that\s+)?works(?:\s+for\s+me)?",
+    r"no\s+(?:problem|worries)", r"(?:i\s+)?can't\s+wait", r"bring\s+it\s+on",
+    rf"(?:let's|let\s+us|we\s+can|can\s+we|you\s+can|i'd\s+like\s+to|i\s+want\s+to|to)\s+(?:just\s+)?{_BEGIN}", _BEGIN,
+    r"(?:with\s+)?(?:the|this)\s+(?:mock(?:\s+interview)?|interview|practice)",
+    r"yes|yeah|yep|yup|sure(?:\s+thing)?|of\s+course|absolutely|definitely|okay|ok|all\s?right|right|great|perfect|cool|awesome",
+    r"please|sorry|um|uh|so|oh|well|and|then|now|i\s+am",
 )
 
 

@@ -164,6 +164,11 @@ test("a save that fails keeps what was typed, and says to try again", async (t) 
   await submit();
   assert.ok(text().includes(COPY.notSaved), text());
   assert.equal(props(field("Job description")).value, "The post.");
+  // It may have been saved all the same, so the next try is told which jobs were there before, and looks for it first.
+  api.state.down = false;
+  await submit();
+  assert.deepEqual(api.state.adds, [{ had: ["job-1"], again: false }, { had: ["job-1"], again: true }]);
+  assert.ok(text().includes(COPY.planned) && !text().includes(COPY.notSaved), text());
 });
 
 test("deleting a job asks first, and then its interview is back to having none", async (t) => {
