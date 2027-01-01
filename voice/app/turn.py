@@ -35,6 +35,10 @@ follow-up (_one_reaction), then asks the next planned question if there was no f
 they ask something back, it's one sentence, then the question they're on again. A planned
 question's line carries its number (Spoken.q), so the next turn finds its place in the saved lines.
 
+A session can open on a mock, for the job the Practice page named (Conversation.job). Wren says
+who it is and hands off, with no model call. Until that mock has begun, their next words open it
+again, unless they ask for something else (declines_start) or are a crisis.
+
 Stepping out. Before the interviewer answers, the code checks the user's words (step_out_reason),
 and ends the mock for the interviewer once it runs two turns past its last question. The interviewer
 can also hand the floor back by writing [step out]. Either way Wren says "Stepping out. It's me
@@ -71,8 +75,9 @@ from zoneinfo import ZoneInfo
 from app.conversation import Conversation, HistoryTurn, Retrieved
 from app.memory.types import FeedbackNote, PipelineEntry, Profile, SearchHit
 from app.mock import (
-    AGAIN_LEAD, NEXT_LEAD, STEP_BACK_IN, STEP_IN, STEP_OUT, Cue, CueFilter, Mock, Place, Target, asks_back,
-    interviewer_name, interviewer_title, is_crisis, place_in, plain_company, resolve_target, same_company, step_out_reason,
+    AGAIN_LEAD, GENERAL, NEXT_LEAD, STEP_BACK_IN, STEP_IN, STEP_OUT, Cue, CueFilter, Mock, Place, Target, asks_back,
+    declines_start, interviewer_name, interviewer_title, is_crisis, opening_lines, place_in, plain_company,
+    resolve_target, same_company, step_out_reason,
 )
 from app.opener import Lead, choose_lead, fixed_line
 from app.questions import asks
@@ -578,10 +583,14 @@ def _turn(
     convo: Conversation, user_text: str | None, retrieve: Retrieve, chat: Chat, timing: TurnTiming, tuning: Tuning,
     utcnow: Callable[[], datetime],
 ) -> AsyncIterator[Spoken]:
-    """Who answers: the code's crisis line for a crisis, in every mode, then the interviewer while a mock is on,
-    else Wren."""
+    """Who answers: the code's crisis line for a crisis, in every mode, then the opening of the mock the page asked
+    for, if it still has to open, then the interviewer while a mock is on, else Wren."""
     if user_text is not None and is_crisis(user_text):
         return _crisis(convo, timing)
+    if convo.start and convo.mock is None:
+        if user_text is None or not declines_start(user_text):
+            return _open_practice(convo, timing)
+        convo.start = False
     mock = convo.mock
     if user_text is not None and mock is not None and mock.on:  # the interviewer has the floor
         return _interview(convo, mock, user_text, retrieve, chat, timing, tuning, utcnow)
@@ -593,6 +602,7 @@ async def _crisis(convo: Conversation, timing: TurnTiming) -> AsyncIterator[Spok
     call. A running mock steps out first, and can be picked back up, though Wren's prompt leaves it out until then
     (_shown_mock)."""
     line = CRISIS_AGAIN_LINE if _crisis_line_just_said(convo) else CRISIS_LINE
+    convo.start = False  # no interview opens after it unless they ask
     mock = convo.mock
     if mock is not None and mock.on:
         convo.mock = replace(mock, on=False, resumable=True, last_step_out="crisis")
@@ -743,9 +753,7 @@ async def _wren(
         if mock is not None and _resumes(mock, cues.cue):
             switch = _pick_back_up(convo, mock, timing)
         else:
-            background = convo.background
-            roles = background.profile.target_roles if background.profile else ()
-            switch = _hand_off(convo, resolve_target(plain_company(cues.cue.company), background.pipeline, roles), timing)
+            switch = _hand_off(convo, _target(convo, plain_company(cues.cue.company)), timing)
         async with aclosing(switch) as lines:
             async for spoken in lines:
                 yield spoken
@@ -771,6 +779,24 @@ async def _retrieve_memories(
     timing.memories = len(hits)
     timing.memory_ids = tuple(hit.id for hit in hits)
     return hits
+
+
+def _target(convo: Conversation, company: str | None) -> Target:
+    """What a mock for this company is for, or with none named, for what this session was opened to practice."""
+    background = convo.background
+    roles = background.profile.target_roles if background.profile else ()
+    return resolve_target(company, background.jobs, background.interviews, roles, job=convo.job)
+
+
+async def _open_practice(convo: Conversation, timing: TurnTiming) -> AsyncIterator[Spoken]:
+    """Open the mock the page asked for: Wren says it's an AI and what comes next, then hands off."""
+    missing = convo.job != GENERAL and all(job.id != convo.job for job in convo.background.jobs)
+    target = _target(convo, None)
+    for line in opening_lines(target.company, missing=missing):
+        yield Spoken(line)
+    async with aclosing(_hand_off(convo, target, timing)) as lines:
+        async for spoken in lines:
+            yield spoken
 
 
 async def _hand_off(convo: Conversation, target: Target, timing: TurnTiming) -> AsyncIterator[Spoken]:

@@ -25,6 +25,7 @@ from app.memory import store
 from app.memory.embed import embed_texts
 from app.memory.retrieve import retrieve as run_retrieval
 from app.memory.types import InterviewFields, KnownInterview, KnownMemory, Knows, Profile, Used
+from app.mock import upcoming
 from app.voice.tuning import Tuning
 
 logger = logging.getLogger(__name__)
@@ -144,15 +145,17 @@ def _session_uuid(session_id: str | None) -> UUID | None:
 
 
 def load_background(conn, user_id: UUID, tz: str, now: datetime, started: datetime, tuning: Tuning) -> Background:
-    """What a session loads once, inside as_user(): the profile, the pipeline, the previous session and,
-    for the opener, the latest feedback and the follow-ups. One pipeline read covers pipeline_days either side of
-    today, in the profile's zone, plus every row marked due. Today and after is Background.pipeline, today and
-    before is Background.recent, so today's rows are in both. Rows marked due, at any date, are Background.followups."""
+    """What a session loads once, inside as_user(): the profile, the pipeline, the previous session, the saved
+    jobs and, for the opener, the latest feedback and the follow-ups. One pipeline read covers everything from
+    pipeline_days before today, in the profile's zone, plus undated rows and every row marked due. Within
+    pipeline_days of today, today and after is Background.pipeline, and today and before is Background.recent, so
+    today's rows are in both. Rows marked due, at any date, are Background.followups, and the ones still to come,
+    however far off, are Background.interviews."""
     profile = store.load_profile(conn, user_id)
     today = now.astimezone(ZoneInfo(profile.timezone if profile else tz)).date()
     window = timedelta(days=tuning.pipeline_days)
     start, end = today - window, today + window
-    rows = store.pipeline_between(conn, user_id, start, end, due=True)
+    rows = store.pipeline_between(conn, user_id, start, None, due=True, undated=True)
     last, summary = store.previous_session(conn, user_id, started) or (None, None)
     within = [row for row in rows if row.next_date is not None and start <= row.next_date <= end]
     return Background(
@@ -163,6 +166,8 @@ def load_background(conn, user_id: UUID, tz: str, now: datetime, started: dateti
         feedback=tuple(store.recent_feedback(conn, user_id, tuning.opener_feedback)),
         last_summary=summary,
         followups=tuple(row for row in rows if row.followup == "due"),
+        jobs=tuple(store.list_jobs(conn, user_id, descriptions=False)),
+        interviews=upcoming(rows, today),
     )
 
 
@@ -387,7 +392,7 @@ async def adopt(memory: Memory, convo: Conversation, now: datetime) -> Memory:
         return memory
     turns = [turn.record() for turn in convo.turns]
     try:
-        convo.background = await memory.save_session(convo.session_id, convo.user_id, convo.mode, convo.tz, turns, now)
+        convo.background = await memory.save_session(convo.session_id, convo.user_id, convo.row_mode, convo.tz, turns, now)
     except Exception as e:
         logger.warning("saving a conversation that began with memory off failed, memory off: %s: %s", type(e).__name__, e)
         return NoMemory(f"session save failed ({type(e).__name__})")

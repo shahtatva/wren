@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Literal, NamedTuple
 from uuid import UUID
 
-from app.memory.types import FeedbackNote, PipelineEntry, Profile, SearchHit
+from app.memory.types import FeedbackNote, Job, PipelineEntry, Profile, SearchHit
 from app.mock import Mock
 from app.voice.vad import RoomTalk
 
@@ -31,6 +31,9 @@ class Background:
     feedback: tuple[FeedbackNote, ...] = ()  # the latest current feedback memories, newest first
     last_summary: str | None = None  # the previous session's summary, once the summary job writes one
     followups: tuple[PipelineEntry, ...] = ()  # current rows compaction marked due: passed, not talked about since
+    # Only starting a mock reads these (mock.resolve_target). Wren's prompt never sees them.
+    jobs: tuple[Job, ...] = ()  # saved on the Practice page, newest first, without their descriptions
+    interviews: tuple[PipelineEntry, ...] = ()  # every current row that's still upcoming (mock.upcoming)
 
 
 @dataclass
@@ -74,6 +77,8 @@ class Conversation:
     background: Background = field(default_factory=Background)
     turns: list[HistoryTurn] = field(default_factory=list)
     mock: Mock | None = None  # the mock in progress, or the session's last one
+    job: str | None = None  # what the page opened this session to practice: a saved job's id, or mock.GENERAL
+    start: bool = False  # that mock still has to open, unless one has begun (turn._turn)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # one turn at a time, socket or HTTP
     last_active: float = field(default_factory=time.monotonic)
     room: RoomTalk = field(default_factory=RoomTalk)  # how loud the room's talkers get: kept across reconnects
@@ -89,6 +94,18 @@ class Conversation:
     def turn_mode(self) -> str:
         """The mode this turn runs in: "mock" while the interviewer has the floor, else the session's."""
         return "mock" if self.mock is not None and self.mock.on else self.mode
+
+    @property
+    def row_mode(self) -> str:
+        """The mode its saved session gets: a session opened to practice is a mock. mode itself stays as the page
+        sent it, so Wren waits as it does in a check-in once it has stepped out."""
+        return "mock" if self.job is not None else self.mode
+
+    def take_job(self, job: str | None) -> None:
+        """Open this session's mock for the job the page named. Only while nothing has been heard or said, so a
+        reconnect never restarts an interview. A hand-off that nobody heard goes, and the mock opens from the top."""
+        if job is not None and not self.turns:
+            self.job, self.start, self.mock = job, True, None
 
     def detach(self) -> None:
         """A socket let go. Quiet counts from now, not from the last turn: someone who listened for ten minutes

@@ -283,18 +283,20 @@ class VoiceSession:
             self._spawn(self._reopen(), save=True)  # off the path to "ready"
         else:
             now = datetime.now(timezone.utc)
+            mode = "mock" if self.hello.job else self.hello.mode  # what its row says. The conversation keeps the page's
             try:
-                opened = await self.memory.open_session(self.user_id, self.hello.mode, self.hello.tz, self.hello.session_id, now)
+                opened = await self.memory.open_session(self.user_id, mode, self.hello.tz, self.hello.session_id, now)
             except Exception as e:  # talk anyway, without memory
                 logger.warning("opening the session failed, memory off: %s: %s", type(e).__name__, e)
                 self.memory = NoMemory(f"session open failed ({type(e).__name__})")
-                opened = await self.memory.open_session(self.user_id, self.hello.mode, self.hello.tz, None, now)
+                opened = await self.memory.open_session(self.user_id, mode, self.hello.tz, None, now)
             session_id, background, turns = opened
             self.convo = Conversation(
                 session_id, self.user_id, self.hello.mode, self.hello.tz, background, turns,
                 has_row=self.memory.status == "on",
             )
             self.rt.registry.put(self.convo)
+        self.convo.take_job(self.hello.job)
         self.convo.sockets += 1  # session-end extraction waits for every socket to let go
         self.convo.mic_on = self.mic_on  # a new socket starts listening
         self.convo.ended = False

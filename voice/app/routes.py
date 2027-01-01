@@ -32,7 +32,7 @@ from app.turn import Spoken, run_turn
 from app.voice import clock
 from app.voice.identity import Identity, bearer_token, resolve_identity
 from app.voice.metrics import TurnTiming, log_turn
-from app.voice.protocol import Hello, UserTextField, mock_message, parse_client
+from app.voice.protocol import Hello, JobField, UserTextField, mock_message, parse_client
 from app.voice.session import REPLY_FAILED, VoiceSession
 
 logger = logging.getLogger(__name__)
@@ -110,6 +110,7 @@ class TurnRequest(BaseModel):
     session_id: Annotated[str, StringConstraints(max_length=64)] | None = None
     mode: Literal["checkin", "mock"] = "checkin"
     tz: str = Field(default="UTC", max_length=64)
+    job: JobField = None
 
 
 @router.post("/turn")
@@ -131,12 +132,13 @@ async def post_turn(body: TurnRequest, request: Request) -> Response:
     convo = runtime.registry.get(body.session_id) if body.session_id else None
     if convo is None or convo.user_id != user_id:
         session_id, background, turns = await memory.open_session(
-            user_id, body.mode, tz, body.session_id, datetime.now(timezone.utc)
+            user_id, "mock" if body.job else body.mode, tz, body.session_id, datetime.now(timezone.utc)
         )
         convo = Conversation(session_id, user_id, body.mode, tz, background, turns, has_row=memory.status == "on")
         runtime.registry.put(convo)
     else:
         memory = await adopt(memory, convo, datetime.now(timezone.utc))
+    convo.take_job(body.job)
 
     async def stream():
         yield json.dumps({"type": "session", "session_id": convo.session_id, "memory": memory.status}) + "\n"

@@ -4,12 +4,15 @@ from uuid import UUID
 import psycopg
 from starlette.testclient import TestClient
 
+from app.conversation import Background
 from app.main import app
 from app.memory.live import NoMemory
 from app.voice.protocol import USER_TEXT_MAX
 from app.memory.types import SearchHit, Used
 from app.turn import CRISIS_LINE
-from tests.voice_fakes import ORIGIN, FakeAuth, FakeChat, FlakyMemory, RecallingMemory, RecordingMemory, SavingMemory, make_runtime
+from tests.voice_fakes import (
+    ORIGIN, PLAN, SPROUT_JOB, FakeAuth, FakeChat, FlakyMemory, RecallingMemory, RecordingMemory, SavingMemory, make_runtime,
+)
 
 SIGNED_IN = UUID("0b8d1f4e-9c2a-4f6e-8a1d-3e5f7a9b1c2d")
 
@@ -67,6 +70,21 @@ def test_post_turn_hands_off_and_keeps_the_mock_across_requests():
             ("user", None), ("wren", None), ("wren", "interviewer"), ("user", None), ("wren", "interviewer")]
         assert memory.appended[3]["mock"] == 1
         assert [r.get("q") for r in memory.appended] == [None, None, 1, None, None]  # a follow-up isn't a planned question
+    finally:
+        app.state.runtime = None
+
+
+def test_post_turn_opens_the_interview_for_the_job_the_page_names():
+    memory, chat = RecordingMemory(Background(jobs=(SPROUT_JOB,))), FakeChat([])
+    app.state.runtime = make_runtime(chat, memory=memory)
+    try:
+        with TestClient(app, client=("127.0.0.1", 50000)) as client:
+            body = {"text": "Okay, ready.", "job": SPROUT_JOB.id}
+            out = lines(client.post("/turn", json=body, headers={"origin": ORIGIN}))
+            assert client.post("/turn", json={**body, "job": "x" * 65}, headers={"origin": ORIGIN}).status_code == 422
+        said = [m["text"] for m in out if m["type"] == "segment"]
+        assert said[:2] == ["Hi, I'm Wren, an AI.", "I'll play the interviewer for Sprout Social."] and said[-1] == PLAN[0].text
+        assert memory.modes == ["mock"] and chat.calls == []
     finally:
         app.state.runtime = None
 

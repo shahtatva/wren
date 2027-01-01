@@ -18,6 +18,10 @@ from app.mock import Mock
 _HEADER = struct.Struct(">HH")
 
 
+# What the Practice page asks to practice: a saved job's id, or "general" (mock.GENERAL). POST /turn takes it too.
+JobField = Annotated[str, StringConstraints(min_length=1, max_length=64)] | None
+
+
 class Hello(BaseModel):
     type: Literal["hello"]
     mode: Literal["checkin", "mock"] = "checkin"
@@ -25,6 +29,7 @@ class Hello(BaseModel):
     session_id: Annotated[str, StringConstraints(max_length=64)] | None = None  # resume after a reconnect
     voice_out: bool = True  # speak replies, or text only
     token: str | None = None  # the user's sign-in token, once real auth exists
+    job: JobField = None
 
     @field_validator("tz")
     @classmethod

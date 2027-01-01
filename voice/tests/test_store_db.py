@@ -358,6 +358,23 @@ def test_the_session_loads_the_opener_facts_with_the_pipeline_split_at_today(db)
     assert [n.text for n in background.feedback] == ["Leads with a number"]
 
 
+def test_the_session_loads_saved_jobs_and_every_upcoming_interview(db):
+    conn, a, _ = db
+    insert = "insert into public.pipeline (user_id, company, stage, next_date) values (%s, %s, %s, %s)"
+    for company, stage, when in (
+        ("Sprout Social", "recruiter screen", date(2026, 10, 19)), ("In A Month", "panel", date(2026, 11, 15)),
+        ("Undated", "applied", None), ("Passed", "recruiter screen", date(2026, 10, 14)), ("Over", "rejected", date(2026, 10, 20)),
+    ):
+        conn.execute(insert, (a, company, stage, when))
+    with as_user(conn, a):
+        job = save_job(conn, a, CALLS, CALLS_PLAN)
+        background = load_background(conn, a, "UTC", NOW, NOW, Tuning())
+    assert background.jobs == (replace(job, fields=replace(CALLS, description="")),)
+    assert [e.company for e in background.interviews] == ["Sprout Social", "In A Month", "Undated"]
+    assert [e.company for e in background.pipeline] == ["Sprout Social", "Over"]  # Wren's prompt keeps its seven days
+    assert [e.company for e in background.recent] == ["Passed"]
+
+
 def test_live_search_matches_owner_search(db):
     conn, a, b = db
     session_a = conn.execute("insert into public.sessions (user_id, mode) values (%s, 'checkin') returning id", (a,)).fetchone()[0]

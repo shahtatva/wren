@@ -1,10 +1,12 @@
-from datetime import date, time
+from dataclasses import replace
+from datetime import date, time, timedelta
 
 import pytest
 
-from app.memory.types import PipelineEntry, Question
+from app.memory.types import Job, JobFields, PipelineEntry, Question
 from app.mock import (
     CLOSER,
+    GENERAL,
     INTERVIEWER_NAMES,
     STEP_BACK_IN,
     STEP_IN,
@@ -14,13 +16,16 @@ from app.mock import (
     Mock,
     Target,
     asks_back,
+    declines_start,
     interviewer_name,
     interviewer_title,
     is_crisis,
+    opening_lines,
     plain_company,
     resolve_target,
     same_company,
     step_out_reason,
+    upcoming,
 )
 from app.questions import standard_questions
 
@@ -101,12 +106,89 @@ def test_the_interviewer_fits_the_stage(stage, title):
     assert interviewer_title(stage) == title
 
 
-def test_targets_come_from_the_pipeline_first():
-    assert resolve_target("sprout", (TESS, SPROUT), ("BDR",)) == Target("Sprout Social", "BDR", "recruiter screen", None)
-    assert resolve_target(None, (SPROUT, TESS), ()).company == "Sprout Social"
-    assert resolve_target("Acme", (SPROUT,), ("analyst",)) == Target("Acme", "analyst")
-    assert resolve_target(None, (), ("BDR",)) == Target(None, "BDR")
-    assert resolve_target("Tessellate", (TESS,), ("BDR",)).role == "BDR"  # the entry has no role
+def test_targets_come_from_their_interviews_when_no_job_is_saved():
+    assert resolve_target("sprout", (), (TESS, SPROUT), ("BDR",)) == Target("Sprout Social", "BDR", "recruiter screen", None)
+    assert resolve_target(None, (), (SPROUT, TESS), ()).company == "Sprout Social"
+    assert resolve_target("Acme", (), (SPROUT,), ("analyst",)) == Target("Acme", "analyst")
+    assert resolve_target(None, (), (), ("BDR",)) == Target(None, "BDR")
+    assert resolve_target("Tessellate", (), (TESS,), ("BDR",)).role == "BDR"  # the entry has no role
+
+
+def saved_job(id: str, company: str, kind: str = "recruiter_screen") -> Job:
+    return Job(id, JobFields(company, f"{company} role", kind, ""), f"About {id}.", (Question(f"Why {id}?", "A reason."),))
+
+
+# Newest first, as the store lists them. Two are at Sprout Social, and nothing is dated at Velloway.
+NEWEST, SPROUT_NEW, SPROUT_OLD = saved_job("j3", "Velloway (EMEA)"), saved_job("j2", "Sprout Social", "final_round"), saved_job("j1", "Sprout Social")
+JOBS = (NEWEST, SPROUT_NEW, SPROUT_OLD)
+UNDATED = PipelineEntry("Acme", None, "applied", None, None, None)
+
+
+@pytest.mark.parametrize("company, jobs, interviews, job, target", [
+    # the company they named: its newest saved job, then its soonest interview, then the name as said
+    ("sprout", JOBS, (TESS,), "j3", "j2"), ("Tessellate", JOBS, (TESS, SPROUT), "j3", "Tessellate"), ("Corvid", JOBS, (TESS,), "j3", "Corvid"),
+    # the page's job, or the general interview it asked for. A job that isn't there is a general interview too
+    (None, JOBS, (TESS,), "j1", "j1"), (None, JOBS, (TESS,), GENERAL, None), (None, JOBS, (TESS,), "gone", None),
+    (None, JOBS, (TESS, SPROUT), None, "j2"),  # the soonest dated interview, which has a saved job
+    (None, JOBS, (TESS, UNDATED), None, "Tessellate"),  # and one that hasn't
+    (None, JOBS, (UNDATED,), None, "j3"),  # the newest job comes before an undated interview
+    (None, (), (UNDATED,), None, "Acme"), (None, (), (), None, None),
+])
+def test_what_the_mock_is_for(company, jobs, interviews, job, target):
+    found = resolve_target(company, jobs, interviews, ("BDR",), job=job)
+    assert (found.questions[0].text[4:-1] if found.questions else found.company) == target
+
+
+def test_a_saved_jobs_target_has_its_plan_and_its_interviews_notes():
+    second = replace(SPROUT, next_date=SPROUT.next_date + timedelta(days=9), notes="later")
+    first = replace(SPROUT, notes="Ask about the quota")
+    found = resolve_target(None, JOBS, (second, first), ("BDR",), job="j1")
+    assert found == Target(
+        "Sprout Social", "Sprout Social role", "recruiter screen", "Ask about the quota", "About j1.", SPROUT_OLD.questions
+    )
+    assert resolve_target(None, JOBS, (first,), (), job="j3") == Target(  # said plainly, and no notes from elsewhere
+        "Velloway", "Velloway (EMEA) role", "recruiter screen", None, "About j3.", NEWEST.questions
+    )
+
+
+TODAY = date(2026, 10, 16)
+
+
+@pytest.mark.parametrize("when, stage, kept", [
+    (TODAY, "recruiter screen", True), (TODAY + timedelta(days=90), "panel", True), (None, "applied", True),
+    (TODAY - timedelta(days=1), "recruiter screen", False),
+    (None, "Rejected", False), (None, "I declined", False), (TODAY, "withdrew", False), (None, "offer", False),
+    (None, "accepted", False), (TODAY, "closed", False),
+])
+def test_upcoming_interviews_are_dated_today_on_or_undated_and_not_over(when, stage, kept):
+    entry = PipelineEntry("Acme", None, stage, when, None, None)
+    assert upcoming((entry,), TODAY) == ((entry,) if kept else ())
+
+
+def test_the_opening_says_its_an_ai_and_how_to_step_out():
+    assert opening_lines("Sprout Social") == (
+        "Hi, I'm Wren, an AI.", "I'll play the interviewer for Sprout Social.", "Say step out any time, and I'm back.")
+    assert opening_lines(None)[1] == "I'll play the interviewer."
+    assert opening_lines(None, missing=True)[1:3] == (
+        "I can't find that job right now, so this will be a general interview.", "I'll play the interviewer.")
+
+
+@pytest.mark.parametrize("text", [
+    "Not now.", "Not right now.", "I'm not ready.", "Not yet", "not today please", "Hold on.", "Wait a second.",
+    "Never mind.", "I changed my mind.", "Maybe later.", "Something else instead.", "Can we just talk?", "Cancel.",
+    "I don\u2019t want to.", "No.", "Nope.", "No thanks.", "Wren, can I ask you something first?", "Stop.", "Are you an AI?",
+    "So I was thinking about the other thing we talked about",  # more than eight words
+])
+def test_words_that_ask_for_something_else_decline_the_start(text):
+    assert declines_start(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Okay.", "I'm ready.", "Yeah, let's go.", "Hey Wren.", "Hi Wren!", "Hello?", "Good morning, Wren.", "Sure, go ahead.",
+    "Can't wait.", "No problem, go ahead.", "I know.", "",
+])
+def test_a_greeting_or_a_yes_starts(text):
+    assert not declines_start(text)
 
 
 @pytest.mark.parametrize("raw, plain", [
@@ -122,9 +204,9 @@ def test_a_cue_names_the_company_plainly(raw, plain):
 
 def test_with_no_company_the_soonest_entry_wins_whatever_the_order():
     undated = PipelineEntry("Acme", None, "applied", None, None, None)
-    assert resolve_target(None, (TESS, SPROUT), ()).company == "Sprout Social"
-    assert resolve_target(None, (undated, TESS), ()).company == "Tessellate"  # no date comes last
-    assert resolve_target("  ", (TESS,), ()).company == "Tessellate"  # a blank company is no company
+    assert resolve_target(None, (), (TESS, SPROUT), ()).company == "Sprout Social"
+    assert resolve_target(None, (), (undated, TESS), ()).company == "Tessellate"  # no date comes last
+    assert resolve_target("  ", (), (TESS,), ()).company == "Tessellate"  # a blank company is no company
 
 
 def test_the_introduction_says_who_and_where():

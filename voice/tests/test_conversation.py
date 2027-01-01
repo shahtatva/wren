@@ -87,6 +87,20 @@ def test_a_new_conversation_has_no_socket_and_isnt_ended():
     assert (convo.sockets, convo.ended) == (0, False)
 
 
+def test_only_a_conversation_with_nothing_said_takes_the_pages_job():
+    convo = Conversation("s1", USER, "checkin", "UTC")
+    convo.take_job(None)
+    assert (convo.job, convo.start, convo.row_mode) == (None, False, "checkin")
+    convo.mock = Mock(1, "Dana", "recruiter", Target("Sprout Social"))  # handed off, and the socket closed before a word played
+    convo.take_job("j1")
+    assert (convo.job, convo.start, convo.mock) == ("j1", True, None)
+    assert (convo.mode, convo.row_mode) == ("checkin", "mock")  # the saved row is a mock. Its waits stay a check-in's
+    convo.add("wren", "Hi, I'm Wren, an AI.")
+    convo.start = False
+    convo.take_job("j2")
+    assert (convo.job, convo.start) == ("j1", False)
+
+
 def test_history_turn_record_marks_interruptions_only_when_true():
     convo = Conversation(session_id="s1", user_id=USER, mode="checkin", tz="UTC")
     assert convo.add("user", "hi").record() == {"id": "s1:t01", "speaker": "user", "text": "hi"}

@@ -14,7 +14,7 @@ import pytest
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from app.conversation import Background
+from app.conversation import Background, HistoryTurn
 from app.main import app
 from app.memory.live import MemoryProvider, NoMemory
 from app.memory.types import Profile, SearchHit, Used
@@ -27,6 +27,8 @@ from app.voice.tuning import Tuning
 from tests.voice_fakes import (
     FAST,
     ORIGIN,
+    PLAN,
+    SPROUT_JOB,
     USER,
     FakeAuth,
     FakeChat,
@@ -1976,6 +1978,80 @@ def test_a_handoff_cut_before_its_switch_line_is_undone():
         assert rt.registry.get(ready["session_id"]).mock is None
     finally:
         session.__exit__(None, None, None)
+
+
+def practice_runtime(chat=None, **options):
+    """A server where SPROUT_JOB is saved."""
+    memory = options.pop("memory", None) or RecordingMemory(Background(jobs=(SPROUT_JOB,)))
+    return make_runtime(chat or FakeChat([]), memory=memory, **options)
+
+
+def test_a_session_for_a_job_opens_on_its_interview():
+    memory = RecordingMemory(Background(jobs=(SPROUT_JOB,)))
+    with voice_session(practice_runtime(memory=memory, stt=None), job=SPROUT_JOB.id) as (ws, wire, ready):
+        segments = play(ws, wire, turn=1)
+        assert segments[0]["text"] == "Hi, I'm Wren, an AI." and segments[-1]["text"] == PLAN[0].text
+        assert [s.get("role") for s in segments] == [None] * 4 + ["interviewer"] * 2
+        _wait_for(lambda: memory.appended, seconds=3)
+    assert memory.modes == ["mock"] and memory.appended[-1]["q"] == 1
+
+
+def test_a_reconnect_with_the_same_job_never_restarts_the_interview():
+    runtime = practice_runtime(FakeChat([["So you ran the floor. [move on]"]]), stt=None)
+    with voice_session(runtime, job=SPROUT_JOB.id) as (ws, wire, ready):
+        play(ws, wire, turn=1)
+    with voice_session(runtime, session_id=ready["session_id"], job=SPROUT_JOB.id) as (ws, wire, ready):
+        assert ready["resumed"] is True
+        ws.send_json({"type": "user_text", "text": "I ran a store."})
+        assert [s["text"] for s in play(ws, wire, turn=1)] == ["So you ran the floor.", PLAN[1].text]  # the new socket's first turn
+
+
+def test_a_practice_picked_up_after_a_restart_never_opens_again():
+    said = [HistoryTurn("s:t01", "wren", "Hi, I'm Wren, an AI."), HistoryTurn("s:t02", "wren", PLAN[0].text, mock=1, in_role=True, q=1)]
+    memory = RecordingMemory(Background(jobs=(SPROUT_JOB,)), said)  # this server never saw the session, and its turns are saved
+    with voice_session(practice_runtime(memory=memory, stt=None), session_id="s", job=SPROUT_JOB.id) as (ws, wire, ready):
+        assert ready["resumed"] is True
+        assert not [m for m in wire.quiet(0.3) if m["type"] == "segment"]
+
+
+def test_a_reconnect_before_anything_was_heard_opens_from_the_top():
+    runtime = practice_runtime(stt=None, tuning=replace(FAST, playback_grace_s=5.0))
+    with voice_session(runtime, job=SPROUT_JOB.id) as (ws, wire, ready):
+        wire.until("reply_end", turn=1)  # it all went out, and the page never played it
+    with voice_session(runtime, session_id=ready["session_id"], job=SPROUT_JOB.id) as (ws, wire, ready):
+        assert ready["resumed"] is False
+        segments = play(ws, wire, turn=1)
+        assert segments[0]["text"] == "Hi, I'm Wren, an AI." and segments[-1]["text"] == PLAN[0].text
+
+
+def test_a_start_cut_off_before_its_hand_off_begins_again():
+    stt = FakeStt()
+    with voice_session(practice_runtime(stt=stt), job=SPROUT_JOB.id) as (ws, wire, ready):
+        wire.until("reply_end", turn=1)
+        ws.send_json({"type": "playback", "turn": 1, "seg": 0, "event": "start"})
+        ws.send_json({"type": "barge_in", "turn": 1, "seg": 0, "played_ms": 100, "onset_ms": 120})
+        wire.quiet(0.1)
+        stt.emit(interim("sounds good let's begin"))
+        wire.until("interrupt", turn=1)
+        wire.until("mock", on=False)
+        stt.emit(final("Sounds good, let's begin.", 0.1, 0.9))
+        segments = play(ws, wire, turn=2)
+        assert segments[0]["text"] == "Hi, I'm Wren, an AI." and segments[-1]["text"] == PLAN[0].text
+
+
+def test_wrens_own_step_out_line_heard_back_changes_nothing():
+    stt = FakeStt()
+    runtime = practice_runtime(stt=stt)
+    with voice_session(runtime, job=SPROUT_JOB.id) as (ws, wire, ready):
+        end, seen = wire.until("reply_end", turn=1)
+        for seg in range(3):
+            ws.send_json({"type": "playback", "turn": 1, "seg": seg, "event": "start"})
+            if seg < 2:
+                ws.send_json({"type": "playback", "turn": 1, "seg": seg, "event": "end"})
+        send_silence(ws, stt, 1.0)
+        stt.emit(final("say step out any time and I'm back", 0.1, 0.9))  # the speakers' echo of its third line
+        assert not [m for m in wire.quiet(0.4) if m["type"] in ("interrupt", "user_turn", "mock")]
+        assert runtime.registry.get(ready["session_id"]).mock.on is True
 
 
 @pytest.mark.parametrize("seg, heard, q", [

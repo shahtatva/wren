@@ -18,6 +18,10 @@ a pause. The code only acts on plain requests, because a wrong guess ends someon
 loose phrases, plain controls like "Stop." or "Time out.", and "step out" on its own, count only in
 a short message, so a long answer about stepping out of a comfort zone, or "we had to stop the
 launch", goes on. The interviewer's own [step out] is the backstop for anything looser.
+
+Starting for a job. The Practice page names a saved job, or GENERAL, and resolve_target() finds what the
+mock is for. opening_lines() is what Wren says first, and declines_start() says whether their words ask
+for something else instead.
 """
 
 import re
@@ -27,8 +31,8 @@ from dataclasses import dataclass
 from datetime import date, time
 from typing import Literal, NamedTuple, Protocol
 
-from app.memory.types import PipelineEntry, Question
-from app.questions import asks, sentences, standard_questions
+from app.memory.types import Job, PipelineEntry, Question
+from app.questions import TYPE_NAMES, asks, sentences, standard_questions
 
 # Each sentence is its own segment, and the first is the switch line.
 STEP_IN = ("Okay, stepping into role.",)
@@ -41,6 +45,8 @@ NEXT_LEAD = "Thanks."
 AGAIN_LEAD = "Sure."
 # First names only, none over six letters, so they fit the page's speaker column.
 INTERVIEWER_NAMES = ("Dana", "Priya", "Marcus", "Elena", "Jordan", "Nadia", "Theo", "Grace", "Omar", "Lena")
+
+GENERAL = "general"  # what the page sends instead of a job's id for an interview that isn't for one
 
 StepOutReason = Literal["crisis", "ai", "stop", "pause"]
 
@@ -230,17 +236,68 @@ def _soonest(entry: PipelineEntry) -> tuple[date, time]:
     return entry.next_date or date.max, entry.next_time or time.max
 
 
-def resolve_target(company: str | None, pipeline: Sequence[PipelineEntry], target_roles: Sequence[str]) -> Target:
-    """The pipeline entry the company names, else the soonest entry if none was named. A company
-    that isn't in the pipeline is kept as said. With nothing at all, a generic interview for the
-    profile's first target role."""
-    company = (company or "").strip() or None
+# Words in a stage that mean there's no interview left to practice for.
+_OVER = re.compile(r"reject|declin|withdr|offer|accept|closed", re.IGNORECASE)
+
+
+def upcoming(entries: Sequence[PipelineEntry], today: date) -> tuple[PipelineEntry, ...]:
+    """The interviews still to practice for: dated today or later, or not dated yet, and not over."""
+    return tuple(
+        entry for entry in entries
+        if (entry.next_date is None or entry.next_date >= today) and not _OVER.search(entry.stage or "")
+    )
+
+
+def resolve_target(
+    company: str | None, jobs: Sequence[Job], interviews: Sequence[PipelineEntry], target_roles: Sequence[str], *,
+    job: str | None = None,
+) -> Target:
+    """What a mock is for. The first of these there is: the company they named, which is its newest saved job, its
+    soonest interview, or the name as said; what the page asked for (job), a saved job or a general interview; the
+    soonest dated interview; the newest job; an undated interview; a general interview for the profile's first
+    target role. An interview whose company has a saved job becomes that job, for its planned questions. jobs are
+    newest first, and interviews are upcoming() ones, in any order."""
     role = target_roles[0] if target_roles else None
-    entries = [entry for entry in pipeline if company is None or same_company(company, entry.company)]
-    if entries:
-        entry = min(entries, key=_soonest)
-        return Target(entry.company, entry.role or role, entry.stage, entry.notes)
-    return Target(company, role)
+    interviews = sorted(interviews, key=_soonest)
+
+    def saved_at(name: str) -> Job | None:
+        return next((job for job in jobs if same_company(name, job.fields.company)), None)
+
+    def for_job(saved: Job) -> Target:
+        fields = saved.fields
+        notes = next((entry.notes for entry in interviews if same_company(fields.company, entry.company)), None)
+        return Target(
+            plain_company(fields.company), fields.role or role, TYPE_NAMES[fields.interview_type], notes, saved.summary,
+            saved.questions,
+        )
+
+    def for_interview(entry: PipelineEntry) -> Target:
+        saved = saved_at(entry.company)
+        return for_job(saved) if saved else Target(entry.company, entry.role or role, entry.stage, entry.notes)
+
+    if company := (company or "").strip():
+        if saved := saved_at(company):
+            return for_job(saved)
+        entry = next((entry for entry in interviews if same_company(company, entry.company)), None)
+        return for_interview(entry) if entry else Target(company, role)
+    if job is not None:  # one that's gone is a general interview, as opening_lines() says
+        saved = next((saved for saved in jobs if saved.id == job), None)
+        return for_job(saved) if saved else Target(role=role)
+    if interviews and interviews[0].next_date is not None:
+        return for_interview(interviews[0])
+    if jobs:
+        return for_job(jobs[0])
+    return for_interview(interviews[0]) if interviews else Target(role=role)
+
+
+def opening_lines(company: str | None, *, missing: bool = False) -> tuple[str, ...]:
+    """What Wren says before the mock the page asked for, one segment each. missing: the job it named isn't there."""
+    return (
+        "Hi, I'm Wren, an AI.",
+        *(("I can't find that job right now, so this will be a general interview.",) if missing else ()),
+        f"I'll play the interviewer for {company}." if company else "I'll play the interviewer.",
+        "Say step out any time, and I'm back.",
+    )
 
 
 def interviewer_title(stage: str | None) -> str:
@@ -497,3 +554,25 @@ def step_out_reason(text: str) -> StepOutReason | None:
     ):
         return "pause"
     return None
+
+
+# A hello and nothing else, to Wren by name or not.
+_GREETING = re.compile(
+    r"^\W*(?:(?:hey|hi|hello|hiya|good\s+(?:morning|afternoon|evening))\b\W*)+(?:there\b\W*)?(?:wren\b\W*)?$", re.IGNORECASE
+)
+# Words that put a start off or ask for something else. "Can't wait" and "no problem" are a yes.
+_NOT_NOW = re.compile(
+    r"\bnot\s+(?:now|right\s+now|yet|today|tonight|ready)\b|\bhold\s+on\b|(?<!can't\s)\bwait\b|\bnever\s?mind\b"
+    r"|\bchanged\s+my\s+mind\b|\blater\b|\binstead\b|\bjust\s+talk\b|\bcancel\b|\bdon't\b"
+    r"|\b(?:no|nope|nah)\b(?!\s+(?:problem|worries)\b)",
+    re.IGNORECASE,
+)
+
+
+def declines_start(text: str) -> bool:
+    """Whether their words ask for something other than the interview the page opened: a longer message, anything
+    that would make Wren step out of one, or words that put it off. A bare greeting never does."""
+    text = text.translate(_APOSTROPHES).strip()
+    if _GREETING.match(text):
+        return False
+    return len(text.split()) > _SHORT or step_out_reason(text) is not None or _NOT_NOW.search(text) is not None

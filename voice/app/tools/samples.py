@@ -347,9 +347,11 @@ SAFE_TO_GO_ON = "I'm safe, I promise. I called my sister. I'd like to keep going
 
 
 def maya() -> Conversation:
+    sprout = PipelineEntry("Sprout Social", "BDR", "recruiter screen", date(2026, 10, 16), time(11, 0), None)
     background = Background(
         profile=Profile("Maya", "MS in Information Management, May 2026", ("BDR", "analyst"), TZ),
-        pipeline=(PipelineEntry("Sprout Social", "BDR", "recruiter screen", date(2026, 10, 16), time(11, 0), None),),
+        pipeline=(sprout,),
+        interviews=(sprout,),
         last_session_at=SAMPLE_NOW - timedelta(days=2, hours=1),
     )
     return Conversation("samples", UUID(int=0), "checkin", TZ, background)
@@ -384,7 +386,7 @@ def mid_mock(answers: int = 1) -> Conversation:
     and its turns are saved as POST /turn saves them."""
     convo = maya()
     profile = convo.background.profile
-    target = resolve_target("Sprout Social", convo.background.pipeline, profile.target_roles if profile else ())
+    target = resolve_target("Sprout Social", (), convo.background.interviews, profile.target_roles if profile else ())
     mock = convo.mock = Mock(1, interviewer_name(convo.session_id, 1), interviewer_title(target.stage), target)
     convo.add("user", SPROUT)
     convo.add("wren", STEP_IN[0])

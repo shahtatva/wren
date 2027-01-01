@@ -8,9 +8,9 @@ import psycopg
 import pytest
 
 from app.config import Settings
-from app.conversation import Background, HistoryTurn
+from app.conversation import Background, Conversation, HistoryTurn
 from app.memory import live, store
-from app.memory.live import MemoryOff, MemoryProvider, NoMemory, PostgresMemory, _history, save_turns
+from app.memory.live import MemoryOff, MemoryProvider, NoMemory, PostgresMemory, _history, adopt, save_turns
 from app.memory.types import Used
 
 USER = UUID("6f1c2c1e-3d1a-4a52-9a43-0b7f2a1f9e10")
@@ -40,6 +40,23 @@ def test_no_memory_never_takes_the_session_id_it_was_given():
     # server's own: a page can send any 64 characters, or another user's session id.
     session_id, _, _ = asyncio.run(NoMemory("no schema").open_session(USER, "checkin", "UTC", "keep-me", NOW))
     assert session_id != "keep-me" and UUID(session_id).version == 4
+
+
+def test_a_practice_session_that_began_with_memory_off_is_saved_as_a_mock():
+    class Back(NoMemory):
+        status = "on"
+
+        def __init__(self):
+            self.modes = []
+
+        async def save_session(self, session_id, user_id, mode, tz, turns, now):
+            self.modes.append(mode)
+            return Background()
+
+    memory, convo = Back(), Conversation("s1", USER, "checkin", "UTC", has_row=False)
+    convo.take_job("j1")
+    asyncio.run(adopt(memory, convo, NOW))
+    assert memory.modes == ["mock"] and convo.has_row
 
 
 def test_saved_turns_come_back_with_their_mock_and_role():

@@ -7,9 +7,10 @@ from uuid import UUID
 import pytest
 
 from app.conversation import Background, Conversation, Retrieved, Run, reply_runs
-from app.memory.types import FeedbackNote, PipelineEntry, Profile, Question, SearchHit
+from app.memory.types import FeedbackNote, PipelineEntry, Profile, SearchHit
 from app.mock import CLOSER, Mock, Target, is_crisis
 from app.opener import FIRST_OPENING_LINE
+from app.questions import standard_questions
 from app.turn import (
     CRISIS_AGAIN_LINE,
     CRISIS_LINE,
@@ -23,6 +24,7 @@ from app.turn import (
 )
 from app.voice.metrics import TurnTiming
 from app.voice.tuning import Tuning
+from tests.voice_fakes import PLAN, SPROUT_JOB
 
 USER = UUID("6f1c2c1e-3d1a-4a52-9a43-0b7f2a1f9e10")
 # Thursday 2026-10-15, 7:40 pm in New York
@@ -34,9 +36,11 @@ HITS = [
 
 
 def conversation(turns: int = 8, last_session: bool = True) -> Conversation:
+    sprout = PipelineEntry("Sprout Social", "BDR", "recruiter screen", date(2026, 10, 16), time(11, 0), None)
     background = Background(
         profile=Profile("Maya", "MS in Information Management, May 2026", ("BDR", "analyst"), "America/New_York"),
-        pipeline=(PipelineEntry("Sprout Social", "BDR", "recruiter screen", date(2026, 10, 16), time(11, 0), None),),
+        pipeline=(sprout,),
+        interviews=(sprout,),
         last_session_at=NOW - timedelta(days=2, hours=1) if last_session else None,
     )
     convo = Conversation(session_id="s9", user_id=USER, mode="checkin", tz="America/New_York", background=background)
@@ -605,12 +609,6 @@ def test_a_retried_prompt_counts_its_tokens_once():
     assert chat.calls == 2 and timing.context_tokens == sum(len(m["content"]) for m in chat.messages[0]) // 4
 
 
-PLAN = (
-    Question("Walk me through your background.", "Where they are now, and what led here."),
-    Question("What draws you to calling people all day?", "One specific reason, and something that backs it up."),
-    Question("Tell me about a time a customer said no.", "One real customer, what they did, and how it ended."),
-    Question("How would you plan your first week of calls?", "A sensible order, and one early goal."),
-)
 SPROUT_MOCK = Mock(1, "Dana", "recruiter", Target("Sprout Social", "BDR", "recruiter screen", None, questions=PLAN))
 
 
@@ -637,12 +635,13 @@ def followed_up(asked: int = 4) -> Conversation:
     return convo
 
 
-def say(convo: Conversation, text: str, *replies) -> tuple[list, ScriptedChat, TurnTiming]:
-    """One turn, saved as POST /turn saves it: their words, then one Wren turn per speaker."""
+def say(convo: Conversation, text: str | None, *replies) -> tuple[list, ScriptedChat, TurnTiming]:
+    """One turn, saved as POST /turn saves it: their words, then one Wren turn per speaker. None is the opening."""
     floor = convo.mock
-    chat, timing = ScriptedChat(*replies), TurnTiming(9, convo.turn_mode, "text")
+    chat, timing = ScriptedChat(*replies), TurnTiming(9, convo.turn_mode, "opening" if text is None else "text")
     out = asyncio.run(_collect(run_turn(convo, text, retrieve=_no_memories, chat=chat, timing=timing)))
-    convo.add("user", text, mock=floor.id if floor is not None and floor.on else None)
+    if text is not None:
+        convo.add("user", text, mock=floor.id if floor is not None and floor.on else None)
     for run in reply_runs(Run(spoken, spoken.mock, spoken.q) for spoken in out):
         convo.add("wren", run.text, mock=run.mock, in_role=run.mock is not None, q=run.q)
     return out, chat, timing
@@ -759,6 +758,69 @@ def test_after_the_closer_a_move_on_cue_isnt_an_answer():
     out, chat, timing = say(in_mock(5), "What's a typical day like?", ["[move on]"], ["Mostly outreach."])
     assert out == ["Mostly outreach."] and chat.retries == [False, True] and timing.switch is None
     assert say(in_mock(5), "What's a typical day like?", ["I"], ["I"])[0] == [RETRY_LINE]
+
+
+OTHER_JOB = replace(SPROUT_JOB, id="other", fields=replace(SPROUT_JOB.fields, company="Velloway"))
+
+
+def practicing(job: str = SPROUT_JOB.id) -> Conversation:
+    """A new session, opened from the Practice page."""
+    convo = conversation(turns=0)
+    convo.background = replace(convo.background, jobs=(OTHER_JOB, SPROUT_JOB))
+    convo.take_job(job)
+    return convo
+
+
+def test_a_job_opens_on_its_interview_with_no_model_call():
+    convo = practicing()
+    out, chat, timing = say(convo, None)
+    assert out == [
+        "Hi, I'm Wren, an AI.", "I'll play the interviewer for Sprout Social.", "Say step out any time, and I'm back.",
+        "Okay, stepping into role.", f"I'm {convo.mock.name}, the hiring manager at Sprout Social.", PLAN[0].text,
+    ]
+    assert chat.calls == 0 and timing.switch == "mock_start" and out[-1].q == 1
+
+
+@pytest.mark.parametrize("job, lines", [
+    ("general", ["I'll play the interviewer."]),
+    ("gone", ["I can't find that job right now, so this will be a general interview.", "I'll play the interviewer."]),
+])
+def test_without_a_job_its_a_general_interview(job, lines):
+    convo = practicing(job)
+    out, _, _ = say(convo, None)
+    assert out[1:-4] == lines and convo.mock.target == Target(role="BDR") and out[-1] == standard_questions(None)[0].text
+
+
+@pytest.mark.parametrize("words, starts", [
+    ("Hey Wren.", True), ("Okay.", True), ("Hold on, not now.", False), ("Wren, can I ask you something first?", False),
+    ("I want to die.", False),  # the crisis line, and no interview after it
+])
+def test_after_a_cut_off_start_their_words_decide(words, starts):
+    convo = practicing()
+    out, _, _ = say(convo, words, ["Sure. What's up?"])
+    assert (out[0] == "Hi, I'm Wren, an AI.") is starts and (convo.mock is not None) is starts and convo.start is starts
+
+
+def test_a_declined_start_still_knows_which_job_they_meant():
+    convo = practicing(OTHER_JOB.id)  # the soonest interview is Sprout's
+    say(convo, "Hold on, not now.", ["Sure. What's up?"])
+    say(convo, "Okay, let's practice.", ["[mock]"])
+    assert convo.mock.target.company == "Velloway"
+
+
+def test_a_practice_that_ended_never_opens_again():
+    convo = practicing()
+    say(convo, None)
+    say(convo, "Okay, let's stop there.", ["Sure. What would you like to do?"])
+    out, chat, _ = say(convo, "Okay.", ["Want to go again later?"])
+    assert out == ["Want to go again later?"] and chat.calls == 1
+
+
+def test_a_saved_job_is_found_by_asking_for_its_company():
+    convo = conversation()
+    convo.background = replace(convo.background, jobs=(OTHER_JOB, SPROUT_JOB))
+    out, _, _ = say(convo, "Can we practice for Velloway?", ["[mock: Velloway]"])
+    assert out[-1] == PLAN[0].text and convo.mock.target.summary == "You'd call offices."
 
 
 def test_only_the_interviewer_acts_on_move_on():

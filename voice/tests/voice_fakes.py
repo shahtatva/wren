@@ -22,7 +22,7 @@ from app.config import VoiceSettings
 from app.conversation import Background, ConversationRegistry, Retrieved
 from app.main import app
 from app.memory.live import NoMemory
-from app.memory.types import Used
+from app.memory.types import Job, JobFields, Question, Used
 from app.runtime import Runtime
 from app.throttle import Throttled
 from app.voice import clock
@@ -31,6 +31,16 @@ from app.voice.tuning import Tuning
 
 USER = UUID("6f1c2c1e-3d1a-4a52-9a43-0b7f2a1f9e10")
 ORIGIN = "http://localhost:3000"
+# A saved job and its four planned questions. A session start loads it without its description.
+PLAN = (
+    Question("Walk me through your background.", "Where they are now, and what led here."),
+    Question("What draws you to calling people all day?", "One specific reason, and something that backs it up."),
+    Question("Tell me about a time a customer said no.", "One real customer, what they did, and how it ended."),
+    Question("How would you plan your first week of calls?", "A sensible order, and one early goal."),
+)
+SPROUT_JOB = Job(
+    "5f0c0f6e-0000-4000-8000-000000000009", JobFields("Sprout Social", "BDR", "hiring_manager", ""), "You'd call offices.", PLAN
+)
 # No think holds and no speaking gates, so a turn's reply goes out as soon as it's ready: tests that use the
 # holds or the gates set them themselves.
 FAST = Tuning(
@@ -148,14 +158,20 @@ class FakeChat:
 
 
 class RecordingMemory(NoMemory):
-    def __init__(self):
+    """Memory that's off but keeps what it's told. open_session hands back `background`, and `turns` as what was
+    said before, and `modes` is the mode each session was opened with."""
+
+    def __init__(self, background: Background = Background(), turns=()):
         super().__init__("test")
+        self.background, self.turns, self.modes = background, list(turns), []
         self.appended, self.closed, self.opened = [], [], []
         self.used = []  # what each save said the turn used (memory ids, the follow-up asked about)
 
     async def open_session(self, user_id, mode, tz, resume_id, now):
         self.opened.append(user_id)
-        return await super().open_session(user_id, mode, tz, resume_id, now)
+        self.modes.append(mode)
+        session_id, _, _ = await super().open_session(user_id, mode, tz, resume_id, now)
+        return session_id, self.background, list(self.turns)
 
     async def append(self, session_id, user_id, turns, used=Used()):
         self.appended.extend(turns)
@@ -195,8 +211,8 @@ class SavingMemory(RecordingMemory):
     save, as (session_id, turns), and hands back `background`, or raises `error`."""
 
     def __init__(self, background: Background = Background(), error: Exception | None = None):
-        super().__init__()
-        self.status, self.background, self.error, self.saved = "on", background, error, []
+        super().__init__(background)
+        self.status, self.error, self.saved = "on", error, []
 
     async def save_session(self, session_id, user_id, mode, tz, turns, now):
         if self.error is not None:
