@@ -3,7 +3,7 @@ import { afterEach, mock, test } from "node:test";
 
 import { Auth } from "../lib/auth.ts";
 import { NOTICES, VoiceClient, type ClientEvent } from "../lib/voice/client.ts";
-import { MESSAGE_MAX } from "../lib/voice/protocol.ts";
+import { MESSAGE_MAX, jobIn } from "../lib/voice/protocol.ts";
 import type { Mic, MicFrame } from "../lib/voice/mic.ts";
 import { Player, type PlayerEvent } from "../lib/voice/player.ts";
 
@@ -100,7 +100,14 @@ async function settle() {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-type Started = { getToken?: () => Promise<string | null>; fetch?: (url: string, init?: RequestInit) => Promise<Response> };
+type Started = {
+  getToken?: () => Promise<string | null>;
+  fetch?: (url: string, init?: RequestInit) => Promise<Response>;
+  job?: string;
+  ready?: boolean; // false: the socket opens, and the server hasn't answered its hello
+};
+
+const READY = { type: "ready", session_id: "s1", voice: true, memory: "off: test", model: "m", resumed: false };
 
 async function startedClient(options: Started = {}) {
   const player = new FakePlayer();
@@ -127,11 +134,11 @@ async function startedClient(options: Started = {}) {
     return mic;
   };
   const events: ClientEvent[] = [];
-  const client = new VoiceClient({ onEvent: (event) => events.push(event), startMic, getToken: options.getToken });
+  const client = new VoiceClient({ onEvent: (event) => events.push(event), startMic, getToken: options.getToken, job: options.job });
   await client.start();
   const socket = FakeSocket.made[0];
   socket.open();
-  socket.receive({ type: "ready", session_id: "s1", voice: true, memory: "off: test", model: "m", resumed: false });
+  if (options.ready !== false) socket.receive(READY);
   const hear = (rms: number) => frames({ pcm: new ArrayBuffer(640), rms });
   const speakOver = async () => {
     for (let i = 0; i < 150; i++) hear(0.001); // 3 s of a quiet room while Wren talks, as on a real call
@@ -140,6 +147,98 @@ async function startedClient(options: Started = {}) {
   };
   return { client, socket, player, mic, events, fetches, speakOver, hear };
 }
+
+test("nothing goes out before the hello, and a mute from before it is said after", async () => {
+  let give: (token: string) => void = () => {};
+  const getToken = () => new Promise<string>((resolve) => { give = resolve; });
+  const { client, socket, hear } = await startedClient({ getToken, ready: false });
+  hear(0.2);
+  client.setMic(false);
+  await settle();
+  assert.deepEqual(socket.sent, []);
+  give("tok");
+  await settle();
+  socket.receive(READY);
+  assert.deepEqual(socket.messages().map((m) => m.type), ["hello", "mic"]);
+  assert.equal(socket.messages()[1].on, false);
+});
+
+test("a page left before its hello just closes", async () => {
+  const { client, socket } = await startedClient({ getToken: () => new Promise<string>(() => {}), ready: false });
+  client.stop();
+  assert.deepEqual(socket.sent, []);
+  assert.equal(socket.readyState, 3);
+});
+
+test("the mic's sound goes out once the hello has", async () => {
+  const { socket, hear } = await startedClient({ ready: false });
+  await settle();
+  hear(0.2);
+  assert.equal(socket.sent.length, 2);
+  assert.ok(socket.sent[1] instanceof ArrayBuffer);
+});
+
+test("text typed on a reopened socket waits for its ready, and goes out in order", async () => {
+  fakeTimers(["setTimeout"]);
+  let give: (token: string) => void = () => {};
+  let waiting = false;
+  const getToken = () => (waiting ? new Promise<string>((resolve) => { give = resolve; }) : Promise.resolve("tok"));
+  const { client, socket, fetches } = await startedClient({ getToken });
+  await realTick();
+  waiting = true;
+  socket.drop(1006);
+  mock.timers.tick(1000);
+  const again = FakeSocket.made[1];
+  again.open();
+  await client.sendText("first");
+  await realTick();
+  assert.deepEqual(again.sent, []);
+  give("tok");
+  await realTick();
+  await client.sendText("second");
+  again.receive({ ...READY, resumed: true });
+  assert.deepEqual(again.messages().map((m) => m.text ?? m.type), ["hello", "first", "second"]);
+  assert.deepEqual(fetches, []);
+});
+
+test("the job goes with every hello", async () => {
+  fakeTimers(["setTimeout"]);
+  const { socket } = await startedClient({ job: "j1" });
+  await realTick();
+  assert.equal(hello(socket)?.job, "j1");
+  socket.drop(1006);
+  mock.timers.tick(1000);
+  FakeSocket.made[1].open();
+  await realTick();
+  assert.equal(hello(FakeSocket.made[1])?.job, "j1");
+});
+
+for (const job of ["j1", undefined]) {
+  test(`POST /turn ${job ? "carries the job too" : "and the hello have no job key without one"}`, async () => {
+    fakeTimers(["setTimeout"]);
+    const bodies: Record<string, unknown>[] = [];
+    const fetch = async (_: string, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return new Response("{}\n");
+    };
+    const { client, socket } = await startedClient({ job, fetch });
+    await realTick();
+    socket.drop(1006);
+    await client.sendText("hello");
+    assert.equal(bodies.length, 1);
+    for (const sent of [bodies[0], hello(socket)!]) {
+      assert.equal("job" in sent, job !== undefined);
+      assert.equal(sent.job, job);
+    }
+  });
+}
+
+test("the address's job is only ever one the server takes", () => {
+  assert.equal(jobIn("general"), "general");
+  assert.equal(jobIn(" j1 "), "j1");
+  for (const none of [null, "", "  "]) assert.equal(jobIn(none), null); // a refused hello would retry forever
+  assert.equal(jobIn("x".repeat(80)), "x".repeat(64)); // no job has this id, so Wren says it can't find it
+});
 
 function lastStatus(events: ClientEvent[]) {
   return events.filter((event) => event.type === "status").at(-1);

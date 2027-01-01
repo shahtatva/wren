@@ -88,6 +88,7 @@ function mockEvent(m: Extract<ServerMessage, { type: "mock" }>): ClientEvent {
 
 type Options = {
   mode?: "checkin" | "mock";
+  job?: string | null; // what this session practices: a saved job's id, or "general" (protocol.ts jobIn)
   voiceOut?: boolean;
   route?: Route;
   onEvent: (event: ClientEvent) => void;
@@ -104,6 +105,9 @@ export class VoiceClient {
   private player: Player | null = null;
   private readonly vad = new Vad();
   private sessionId: string | null = null;
+  // This socket's hello has gone. The server closes a socket whose first message is anything else.
+  private greeted = false;
+  private live = false; // the server answered it with "ready"
   private status: VoiceStatus = "idle";
   private epoch = 0;
   private attempts = 0;
@@ -206,10 +210,10 @@ export class VoiceClient {
       this.refuseText(text, NOTICES.tooLong);
       return;
     }
-    if (this.ws?.readyState === WebSocket.OPEN && this.sessionId) {
+    if (this.ws?.readyState === WebSocket.OPEN && this.live) {
       this.sendUserText(text);
     } else if (this.ws) {
-      this.pendingText.push(text); // connecting: send once the session is ready
+      this.pendingText.push(text); // connecting, or reconnecting: send once the session is ready
     } else {
       await this.postTurn(text);
     }
@@ -221,6 +225,7 @@ export class VoiceClient {
     const ws = new WebSocket(VOICE_SERVER_URL.replace(/^http/, "ws") + "/ws");
     ws.binaryType = "arraybuffer";
     this.ws = ws;
+    this.greeted = this.live = false;
     this.epoch++;
     this.audioTurns.clear();
     this.player?.reset();
@@ -242,12 +247,14 @@ export class VoiceClient {
         return;
       }
       if (this.ws !== ws) return;
+      this.greeted = true;
       this.send({
         type: "hello",
         mode: this.options.mode ?? "checkin",
         tz: this.tz,
         session_id: this.sessionId,
         voice_out: this.player !== null,
+        ...this.job(),
         ...(token ? { token } : {}),
       });
     };
@@ -301,7 +308,7 @@ export class VoiceClient {
   }
 
   private send(message: object): void {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(message));
+    if (this.greeted && this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(message));
   }
 
   private onMessage(m: ServerMessage): void {
@@ -309,6 +316,7 @@ export class VoiceClient {
     switch (m.type) {
       case "ready":
         this.sessionId = m.session_id;
+        this.live = true;
         this.attempts = 0;
         this.openingPending = !m.resumed; // a new session opens with Wren speaking first
         this.emit({ type: "ready", voice: m.voice, memory: m.memory, model: m.model });
@@ -316,6 +324,7 @@ export class VoiceClient {
         this.updateHearing();
         if (this.mic) this.notice(null);
         this.setStatus("listening");
+        if (!this.micOn) this.send({ type: "mic", on: false }); // the server starts every socket listening
         for (const text of this.pendingText.splice(0)) this.sendUserText(text);
         break;
       case "stt":
@@ -419,7 +428,7 @@ export class VoiceClient {
   // --- the mic and barge-in ---
 
   private onMicFrame(frame: MicFrame): void {
-    if (this.micOn && this.ws?.readyState === WebSocket.OPEN) this.ws.send(frame.pcm);
+    if (this.micOn && this.greeted && this.ws?.readyState === WebSocket.OPEN) this.ws.send(frame.pcm);
     const now = performance.now();
     const audible = this.player?.audible ?? false;
     if (this.levels) {
@@ -472,7 +481,9 @@ export class VoiceClient {
       const response = await fetch(`${VOICE_SERVER_URL}/turn`, {
         method: "POST",
         headers,
-        body: JSON.stringify({ text, session_id: this.sessionId, mode: this.options.mode ?? "checkin", tz: this.tz }),
+        body: JSON.stringify({
+          text, session_id: this.sessionId, mode: this.options.mode ?? "checkin", tz: this.tz, ...this.job(),
+        }),
       });
       if (!response.ok && (await this.refusedTurn(response))) return;
       if (response.status === 422 && (await tooLong(response))) {
@@ -537,6 +548,11 @@ export class VoiceClient {
   private refuseText(text: string | null, notice: string): void {
     this.notice(notice);
     if (text !== null) this.emit({ type: "unsent", text });
+  }
+
+  /** The job, for a hello or a POST /turn. Without one the key is left out. */
+  private job(): { job?: string } {
+    return this.options.job ? { job: this.options.job } : {};
   }
 
   /** Throws when there is a sign-in but no token right now (see Options.getToken). */

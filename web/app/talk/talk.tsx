@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode,
 } from "react";
@@ -8,7 +9,7 @@ import { auth } from "@/lib/auth";
 import { birdView } from "@/lib/bird-state";
 import { draftCheck } from "@/lib/draft";
 import { NOTICES, VoiceClient, type ClientEvent, type VoiceStatus } from "@/lib/voice/client";
-import type { TurnMetrics } from "@/lib/voice/protocol";
+import { jobIn, type TurnMetrics } from "@/lib/voice/protocol";
 import { DebugPanel } from "./debug-panel";
 import { STEP_OUT_TEXT, TAPPED, stepOutAfter, type PendingStepOut } from "@/lib/step-out";
 import { screenAfter, type Screen, type ScreenEvent } from "@/lib/talk-screen";
@@ -60,7 +61,14 @@ function HeaderButton({ label, onClick }: { label: string; onClick: () => void }
 // Always on screen, so a session that starts by typing is disclosed too (wren-voice boundary 2).
 const AI_NOTE = <p className="mt-3 text-center text-[13px] text-ink-soft">Wren is an AI, not a person.</p>;
 
-export function Talk() {
+/** The talk page at /talk, or at /talk?job=<id> for that job's interview. Next keeps a hidden page's state when only
+ * its query changes, so the key makes another job another page. */
+export function TalkFromUrl() {
+  const job = jobIn(useSearchParams().get("job"));
+  return <Talk key={job ?? ""} job={job} />;
+}
+
+export function Talk({ job }: { job: string | null }) {
   const [status, setStatus] = useState<VoiceStatus>("idle");
   const [{ lines, mock }, dispatch] = useReducer(transcriptAfter, EMPTY_TRANSCRIPT);
   const [caption, setCaption] = useState("");
@@ -179,11 +187,11 @@ export function Talk() {
 
   const begin = useCallback(async () => {
     if (client.current) return client.current;
-    const voice = new VoiceClient({ onEvent, onLevel, getToken: () => auth.getAccessToken() });
+    const voice = new VoiceClient({ job, onEvent, onLevel, getToken: () => auth.getAccessToken() });
     client.current = voice;
     await voice.start();
     return voice;
-  }, [onEvent, onLevel]);
+  }, [job, onEvent, onLevel]);
 
   const onTalk = async () => {
     const voice = client.current;
@@ -286,7 +294,7 @@ export function Talk() {
         )}
       </Header>
 
-      <Transcript lines={lines} caption={caption} bottomRef={bottom} />
+      <Transcript lines={lines} caption={caption} practicing={job !== null} bottomRef={bottom} />
 
       <Stage view={view} mock={mock.on} onTalk={onTalk} levelRef={level} />
 

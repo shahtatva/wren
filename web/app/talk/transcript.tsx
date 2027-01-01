@@ -3,6 +3,7 @@ import { leadKey, type Line } from "@/lib/talk-transcript";
 
 // Wren's words, so set casual. The page shows them before anyone has spoken.
 const EMPTY = "Tap Wren and say hi. I'll listen, and you can cut in whenever you like.";
+const EMPTY_PRACTICE = "Tap Wren to start the interview. You can cut in, or say step out, whenever you like.";
 
 // The newest line that isn't yours leads, large. Wren speaks casual; an interviewer speaks heavy and
 // linear, with no bird flavor. Earlier lines, and any line you cut in on, are soft.
@@ -17,14 +18,19 @@ function lineClass(line: Line, lead: boolean): string {
 
 /** The conversation, newest at the bottom, just above Wren. Each line keeps its speaker label first:
  * "You" and "Wren" for screen readers only, and an interviewer's name in view, so two voices that aren't
- * yours can be told apart. */
-export function Transcript({ lines, caption, bottomRef }: { lines: Line[]; caption: string; bottomRef: Ref<HTMLDivElement> }) {
+ * yours can be told apart. practicing: a tap starts an interview, so the first words say that. */
+export function Transcript({ lines, caption, practicing, bottomRef }: {
+  lines: Line[];
+  caption: string;
+  practicing: boolean;
+  bottomRef: Ref<HTMLDivElement>;
+}) {
   const lead = leadKey(lines);
   return (
     <section aria-label="Conversation" className="flex-1 overflow-y-auto">
       <div className="flex min-h-full flex-col justify-end gap-3.5 py-4">
         {lines.length === 0 && !caption ? (
-          <p className="casual max-w-[30ch] text-[27px] leading-[1.22]">{EMPTY}</p>
+          <p className="casual max-w-[30ch] text-[27px] leading-[1.22]">{practicing ? EMPTY_PRACTICE : EMPTY}</p>
         ) : (
           <ol className="flex flex-col gap-3.5">
             {lines.map((line) => (

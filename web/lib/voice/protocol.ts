@@ -75,6 +75,14 @@ export type ServerMessage =
  * Enough for a long pasted job description. */
 export const MESSAGE_MAX = 6000;
 
+const JOB_MAX = 64; // the server's limit for the job in a hello (protocol.py JobField)
+
+/** The job an address names, or null. The server refuses a blank one or a long one as a bad hello, and the page would
+ * retry it forever. Cut short, a long one is a job that isn't there, and Wren says so. */
+export function jobIn(query: string | null): string | null {
+  return query?.trim().slice(0, JOB_MAX) || null;
+}
+
 // Close codes the voice server uses. After any other close, the page reconnects. 4503 is a
 // refusal for now (the age or token check couldn't answer): the page keeps its message and retries.
 export const CLOSE_CODES = { badHello: 4400, unauthorized: 4401, sessionOver: 4410, unavailable: 4503 } as const;
