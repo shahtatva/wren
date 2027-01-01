@@ -5,7 +5,7 @@ description: Run and log Wren's memory evals, using the E1–E5 harness in evals
 
 # Memory evals
 
-Wren's memory system is the point of the project, and `evals/results.csv` is the evidence that it works. A change to extraction, storage, embeddings, search or ranking can make recall worse while the app still seems fine in conversation. So every such change gets measured against a baseline and logged. This skill covers when to run the harness, what the metrics mean, and how to log and report a run.
+Wren's memory is what makes one mock build on the last, and `evals/results.csv` is the evidence that it works. A change to extraction, storage, embeddings, search or ranking can make recall worse while the app still seems fine in conversation. So every such change gets measured against a baseline and logged. This skill covers when to run the harness, what the metrics mean, and how to log and report a run.
 
 ## When to run it
 

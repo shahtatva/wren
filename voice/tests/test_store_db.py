@@ -1,8 +1,9 @@
 """Database tests for the live path, run as `authenticated` so RLS applies.
 
-Each test applies the migrations (if the project doesn't have them yet) and creates its
+Each test applies the migrations (if the database doesn't have them yet) and creates its
 users inside one transaction that is always rolled back, so nothing is left behind.
-They talk to the dev project, so they only run with WREN_DB_TESTS=1.
+They run only with WREN_DB_TESTS=1, on the local database (npx supabase@2.121.0 db start):
+conftest.py refuses any other.
 """
 
 import asyncio
@@ -11,7 +12,7 @@ import os
 import sys
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
@@ -65,18 +66,18 @@ pytestmark = pytest.mark.skipif(os.environ.get("WREN_DB_TESTS") != "1", reason="
 REPO = Path(__file__).resolve().parents[2]
 UTC = timezone.utc
 NOW = datetime(2026, 10, 16, 23, 0, tzinfo=UTC)
+SEED_USER = UUID("00000000-0000-4000-8000-000000000001")  # supabase/seed.sql, and WREN_DEV_USER_ID in .env.example
 SAID = [{"id": "s:t01", "speaker": "wren", "text": "Hi, I'm Wren, an AI."}]  # a session where Wren was heard
 
 
 @pytest.fixture
-def db():
+def db(database_url):
     sys.path.insert(0, str(REPO))
     from evals.schema import split_statements
 
-    from app.config import load_settings
     from app.memory.store import connect
 
-    with connect(load_settings().database_url) as conn:
+    with connect(database_url) as conn:
         with conn.transaction(force_rollback=True):
             # Every migration the project hasn't recorded yet, so a branch's new migration is tested before it's
             # pushed. With no schema at all, that's every one of them.
@@ -109,6 +110,20 @@ def test_schema_and_users_are_ready_inside_the_test_transaction(db):
     assert schema_ready(conn) and user_exists(conn, a) and not user_exists(conn, uuid4())
 
 
+def test_the_seed_gives_a_ready_dev_user_and_is_safe_to_run_twice(db):
+    from evals.schema import split_statements
+
+    conn, _, _ = db
+    conn.execute("delete from auth.users where id = %s", (SEED_USER,))  # rolled back, like everything here
+    for _ in range(2):
+        for statement in split_statements((REPO / "supabase" / "seed.sql").read_text(encoding="utf-8")):
+            conn.execute(statement)
+    assert user_exists(conn, SEED_USER) and age_confirmed(conn, SEED_USER)
+    with as_user(conn, SEED_USER):
+        assert load_profile(conn, SEED_USER).display_name == "Sam"
+        assert [item.company for _, item in current_pipeline(conn, SEED_USER)] == ["Velloway"]
+
+
 def test_session_round_trip_as_user(db):
     conn, a, _ = db
     with as_user(conn, a):
@@ -136,11 +151,10 @@ def test_appending_the_same_turns_again_keeps_one_copy(db):
     assert [t["id"] for t in transcript] == ["s:t01", "s:t02", "s:t03"]
 
 
-def test_a_statement_timeout_cancels_a_slow_query():
-    from app.config import load_settings
+def test_a_statement_timeout_cancels_a_slow_query(database_url):
     from app.memory.store import connect
 
-    with connect(load_settings().database_url, statement_timeout_ms=200) as conn:
+    with connect(database_url, statement_timeout_ms=200) as conn:
         with pytest.raises(psycopg.errors.QueryCanceled):
             conn.execute("select pg_sleep(1)")
 

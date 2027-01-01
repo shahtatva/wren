@@ -18,7 +18,9 @@ from app.voice import clock
 
 logger = logging.getLogger(__name__)
 
-TTFA_WARN_MS = 1500  # the spec's p95 target
+# Sending the first audio takes a moment after the wait ends. In 14 logged turns on the current waits (2026-12), on-time
+# replies started 2 to 43 ms after it and late ones 150 ms or more.
+READY_SLACK_MS = 100
 
 
 def _ms(start: float | None, end: float | None) -> int | None:
@@ -109,10 +111,23 @@ class TurnTiming:
         }
 
 
+def reply_ready(record: dict) -> bool | None:
+    """The spec's speed target, for one turn's record: was Wren's voice ready when the wait it chose ended?
+
+    None when there's nothing to judge: no wait (typed, the opening, a fixed line), or a turn cut off as the wait
+    ended. gate_wait_ms alone isn't enough, because it's above 0 once the reply's text is ready, before its audio is.
+    A cough during the wait restarts the reply, and can count as late when it wasn't.
+    """
+    if record.get("gate_wait_ms") is None:
+        return None
+    if record.get("ttfa_ms") is None:  # no audio: at 0 the reply was so late that the user was talking again
+        return False if record["gate_wait_ms"] == 0 else None
+    return record["ttfa_ms"] - record["speak_after_ms"] <= READY_SLACK_MS
+
+
 def log_turn(session_id: str, timing: TurnTiming) -> None:
     r = timing.record()
-    ttfa = r["ttfa_ms"]
-    level = logging.WARNING if ttfa is not None and ttfa > TTFA_WARN_MS else logging.INFO
+    level = logging.WARNING if reply_ready(r) is False else logging.INFO
 
     def v(key: str) -> object:
         return "-" if r[key] is None else r[key]

@@ -62,8 +62,7 @@ export function DebugPanel({ metrics, info }: Props) {
           {last ? (
             <>
               <p className="text-ink-soft">
-                Median {ms(typical)} over {voiced.length} {voiced.length === 1 ? "turn" : "turns"}. Target under
-                1,000.
+                Median {ms(typical)} over {voiced.length} {voiced.length === 1 ? "turn" : "turns"}.
               </p>
               <dl className="space-y-0.5">
                 <Row label="End of speech to turn" value={ms(last.endpoint_ms)} />

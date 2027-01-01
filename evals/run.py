@@ -11,7 +11,7 @@ import argparse
 import sys
 from functools import partial
 
-from app.config import load_settings
+from app.config import RemoteDatabase, load_settings, require_local_database
 from evals import experiments
 from evals.evalset import load_eval_set, validate
 from evals.results import append_rows
@@ -44,9 +44,16 @@ def main(argv: list[str] | None = None) -> int:
         print("The eval set is invalid, so nothing was run:\n" + "\n".join(errors))
         return 1
 
+    settings = load_settings()
+    try:
+        require_local_database(settings.database_url, "Evals")  # each run drops and rebuilds the evals schema
+    except RemoteDatabase as e:
+        print(f"{e} Nothing was run.")
+        return 1
+
     if args.variant:
         runner = partial(runner, only=tuple(args.variant))
-    rows = runner(evalset, load_settings(), args.change)
+    rows = runner(evalset, settings, args.change)
     append_rows(rows)
     for row in rows:
         print(", ".join(f"{key}={value}" for key, value in row.items()))

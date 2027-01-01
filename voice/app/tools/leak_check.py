@@ -1,4 +1,5 @@
-"""Check that no key from voice/.env made it into the web build: python -m app.tools.leak_check
+"""Check that no key from voice/.env, or production's database address from voice/.env.production, made it into
+the web build: python -m app.tools.leak_check
 
 Run it after `npm run build` in web/. It scans the whole build (web/.next) except its cache:
 the static files the browser downloads, the prerendered pages and RSC payloads the server
@@ -11,7 +12,7 @@ from pathlib import Path
 
 from dotenv import dotenv_values
 
-from app.config import ENV_FILE
+from app.config import ENV_FILE, PRODUCTION_ENV_FILE
 
 REPO = Path(__file__).resolve().parents[3]
 BUILD = REPO / "web" / ".next"
@@ -42,7 +43,8 @@ def main() -> int:
     if not (BUILD / "static").exists():
         print(f"No build at {BUILD}. Run `npm run build` in web/ first.")
         return 2
-    values = dotenv_values(ENV_FILE)
+    production = dotenv_values(PRODUCTION_ENV_FILE).get("DATABASE_URL")  # voice/.env has the local one, which is no secret
+    values = {**dotenv_values(ENV_FILE), **({"DATABASE_URL": production} if production else {})}
     secrets = {name: values.get(name) or "" for name in SECRETS}
     leaks = scan(BUILD, secrets, skip=SKIP)
     count = len(files_under(BUILD, SKIP))  # a scan of nothing would pass every key, so say how much it covered

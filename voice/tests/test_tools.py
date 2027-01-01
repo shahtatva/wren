@@ -15,7 +15,7 @@ from app.tools.samples import (
     RAMBLE, SAMPLE_NOW, SCENARIOS, TZ, SampleReply, Scenario, check, maya, run_scenario,
 )
 from app.tools.samples import summarize as summarize_replies
-from app.tools.ttfa_report import load_records, pause_summary, percentile, summarize
+from app.tools.ttfa_report import load_records, pause_summary, percentile, ready_share, summarize
 from app.turn import CRISIS_LINE, INTERVIEW_START
 from app.voice.tuning import Tuning
 from app.voice.vad import rms
@@ -60,14 +60,55 @@ def test_summary_leaves_out_the_mute_and_crisis_lines():
 
 def test_summary_reports_how_long_ready_replies_waited_at_the_gate():
     records = [
-        {"mode": "mock", "input": "voice", "ttfa_ms": 2050, "gate_wait_ms": 900},
-        {"mode": "mock", "input": "voice", "ttfa_ms": 2100, "gate_wait_ms": 0},
-        {"mode": "mock", "input": "voice", "ttfa_ms": 2600, "gate_wait_ms": 1200},
+        {"mode": "mock", "input": "voice", "ttfa_ms": 2050, "speak_after_ms": 2000, "gate_wait_ms": 900},
+        {"mode": "mock", "input": "voice", "ttfa_ms": 2300, "speak_after_ms": 2000, "gate_wait_ms": 0},
+        {"mode": "mock", "input": "voice", "ttfa_ms": 2550, "speak_after_ms": 2500, "gate_wait_ms": 1200},
         {"mode": "checkin", "input": "voice", "ttfa_ms": 1300},
     ]
     rows = {row["group"]: row for row in summarize(records)}
-    assert rows["mock voice"]["gate_wait_p50"] == 900
-    assert rows["checkin voice"]["gate_wait_p50"] is None
+    assert rows["mock voice"]["gate_wait_p50"] == 900 and rows["mock voice"]["ready_pct"] == 67
+    assert rows["checkin voice"]["gate_wait_p50"] is None and rows["checkin voice"]["ready_pct"] is None
+
+
+def test_ready_share_counts_replies_that_were_ready_when_the_wait_ended():
+    ready = {"gate_wait_ms": 900, "speak_after_ms": 1500, "ttfa_ms": 1510}
+    late = {"gate_wait_ms": 0, "speak_after_ms": 1500, "ttfa_ms": 1900}
+    assert ready_share([ready, ready, late, {"gate_wait_ms": None}, {}]) == 67
+    assert ready_share([{"gate_wait_ms": None}, {}]) is None
+
+
+def test_summary_counts_replies_so_late_they_were_never_heard():
+    # The user was talking again before any audio: no time to first audio, but the reply was late all the same.
+    base = {"mode": "checkin", "input": "voice", "speak_after_ms": 1500}
+    heard = [{**base, "ttfa_ms": 1510, "gate_wait_ms": 200, "outcome": "complete"}] * 3
+    unheard = {**base, "ttfa_ms": None, "gate_wait_ms": 0, "outcome": "continued"}
+    (row,) = summarize([*heard, unheard])
+    assert row["ready_pct"] == 75
+    assert row["turns"] == 3 and row["ttfa_p50"] == 1510  # the speed columns still need audio
+    (row,) = summarize([unheard])
+    assert row["ready_pct"] == 0 and row["turns"] == 0 and row["ttfa_p50"] is None
+    assert summarize([{**unheard, "switch": "crisis"}]) == []  # fixed lines stay out
+
+
+def test_the_reports_print_the_ready_share_and_its_target(tmp_path, capsys):
+    from app.tools import bench, ttfa_report
+
+    turns = [
+        {"mode": "mock", "input": "voice", "ttfa_ms": ttfa, "speak_after_ms": 2000, "gate_wait_ms": wait}
+        for ttfa, wait in ((2050, 900), (2400, 0))
+    ]
+    log = tmp_path / "turns.jsonl"
+    log.write_text("\n".join(json.dumps(t) for t in turns), encoding="utf-8")
+    assert ttfa_report.main([str(log)]) == 0
+    out = capsys.readouterr().out
+    assert "ready" in out and "50%" in out
+    assert out.rstrip().endswith(
+        "Target (docs/spec.md): the reply is ready when Wren's wait ends in 90% of spoken turns. "
+        "Stage columns are medians."
+    )
+    bench.report([{"prompt": "hi", "outcome": "complete", **t} for t in turns], tmp_path / "bench.json")
+    out = capsys.readouterr().out
+    assert "ready when Wren's wait ended: 50% of turns (target: 90%)" in out and "1000 / 1500" not in out
 
 
 def test_pause_summary():
@@ -184,6 +225,22 @@ def test_leak_check_main_says_how_much_it_scanned(tmp_path, monkeypatch, capsys)
     assert leak_check.main() == 0
     out = capsys.readouterr().out
     assert "scanned 1 file in" in out and str(tmp_path) in out  # a scan of nothing would pass every key
+
+
+def test_leak_check_looks_for_productions_address_not_the_local_one(tmp_path, monkeypatch, capsys):
+    from app import config
+    from app.tools import leak_check
+
+    (tmp_path / "static").mkdir()
+    (tmp_path / "static" / "a.js").write_text("postgresql://u:pw@db.example.com/postgres", encoding="utf-8")
+    monkeypatch.setattr(leak_check, "BUILD", tmp_path)
+    addresses = {
+        config.ENV_FILE: {"DATABASE_URL": "postgresql://postgres:postgres@127.0.0.1:54322/postgres"},
+        config.PRODUCTION_ENV_FILE: {"DATABASE_URL": "postgresql://u:pw@db.example.com/postgres"},
+    }
+    monkeypatch.setattr(leak_check, "dotenv_values", addresses.__getitem__)
+    assert leak_check.main() == 1
+    assert "FAIL  DATABASE_URL" in capsys.readouterr().out
 
 
 def test_check_flags_what_reads_badly_aloud():
@@ -698,7 +755,7 @@ def test_compact_show_lists_follow_ups(capsys, monkeypatch):
     assert "follow-up: Velloway Analytics (2026-11-10)" in out and "settled: Corvid Labs (2026-11-10)" in out
 
 
-def test_a_run_compacts_only_users_active_in_the_last_week(monkeypatch):
+def test_a_run_compacts_only_users_active_in_the_last_week(monkeypatch, capsys):
     import contextlib
     from datetime import datetime, timedelta, timezone
 
@@ -711,5 +768,77 @@ def test_a_run_compacts_only_users_active_in_the_last_week(monkeypatch):
     monkeypatch.setattr(store, "compaction_users", lambda conn, active_since=None, schema="public": asked.append(active_since) or [])
     before = datetime.now(timezone.utc)
     assert tool.run_all(False) == []
+    assert "database: remote" in capsys.readouterr().out  # "db" isn't an address on this machine
     (since,) = asked
     assert before - timedelta(days=7, seconds=5) <= since <= datetime.now(timezone.utc) - timedelta(days=7)
+
+
+# ---------- --production: the tools that can read the production database, only when asked ----------
+
+
+def _spy_on_production(monkeypatch, tool) -> list[str]:
+    events = []
+    monkeypatch.setattr(tool, "use_production_database", lambda: events.append("production"))
+    return events
+
+
+@pytest.mark.parametrize(("flags", "expected"), [([], ["work"]), (["--production"], ["production", "work"])])
+def test_compact_uses_production_only_when_asked(monkeypatch, flags, expected):
+    from app.tools import compact as tool
+
+    events = _spy_on_production(monkeypatch, tool)
+    assert tool.main(flags, run=lambda apply: events.append("work") or []) == 0
+    assert events == expected
+
+
+@pytest.mark.parametrize(("flags", "expected"), [([], ["work"]), (["--production"], ["production", "work"])])
+def test_extract_sessions_uses_production_only_when_asked(monkeypatch, capsys, flags, expected):
+    events = _spy_on_production(monkeypatch, extract_sessions)
+    job, _, _ = _job_waiting_on_one_session()
+    settings = types.SimpleNamespace(database_url="postgresql://u:pw@db.example.com/postgres")
+    monkeypatch.setattr(extract_sessions, "load_settings", lambda: events.append("work") or settings)
+    monkeypatch.setattr(extract_sessions, "ExtractionJob", types.SimpleNamespace(build=lambda settings, tuning: job))
+    assert extract_sessions.main(["--dry-run", *flags]) == 0
+    out = capsys.readouterr().out
+    assert events == expected
+    assert "database: remote" in out and "pw" not in out  # so a run without --production can't pass for one with it
+
+
+@pytest.mark.parametrize(("flags", "expected"), [([], ["work"]), (["--production"], ["production", "work"])])
+def test_ttfa_report_uses_production_only_when_asked(monkeypatch, flags, expected):
+    from app.tools import ttfa_report
+
+    events = _spy_on_production(monkeypatch, ttfa_report)
+    monkeypatch.setattr(ttfa_report, "load_session", lambda session: events.append("work") or [])
+    assert ttfa_report.main(["--session", "aff96a67", *flags]) == 0
+    assert events == expected
+
+
+def test_ttfa_report_wants_a_session_with_production(monkeypatch, capsys):
+    from app.tools import ttfa_report
+
+    events = _spy_on_production(monkeypatch, ttfa_report)
+    with pytest.raises(SystemExit) as stopped:
+        ttfa_report.main(["--production"])  # the turn log is a file on this machine, not a database
+    assert stopped.value.code == 2 and events == [] and "--session" in capsys.readouterr().err
+
+
+def test_a_session_report_says_which_database_it_read_and_never_its_address(monkeypatch, capsys):
+    import psycopg
+
+    from app import config
+    from app.tools import ttfa_report
+
+    def refuse(url):
+        raise psycopg.OperationalError(f"connection to {url} failed")
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:pw@db.example.com/postgres")
+    monkeypatch.setattr(psycopg, "connect", refuse)
+    with pytest.raises(SystemExit, match="Couldn't read the session: OperationalError"):
+        ttfa_report.load_session("aff96a67")
+    out = capsys.readouterr().out
+    assert "database: remote" in out and "pw" not in out
+    monkeypatch.setattr(config, "ENV_FILE", config.ENV_FILE.with_name("does-not-exist.env"))
+    monkeypatch.delenv("DATABASE_URL")
+    with pytest.raises(SystemExit, match="DATABASE_URL is not set"):
+        ttfa_report.load_session("aff96a67")

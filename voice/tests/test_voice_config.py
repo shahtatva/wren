@@ -96,3 +96,16 @@ def test_iso_formats_a_monotonic_time_as_utc_with_milliseconds():
     parsed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
     assert abs((parsed - datetime.now(timezone.utc)).total_seconds()) < 2
     assert clock.iso(None) is None
+
+
+def test_the_server_says_which_database_it_uses_and_never_its_address(voice_env, caplog):
+    # An exported DATABASE_URL beats voice/.env, so a local server can be on production without anyone noticing.
+    from app.runtime import build_runtime
+
+    for name in ("GEMINI_API_KEY", "GEMINI_FLASH_MODEL", "GEMINI_EMBED_MODEL", "GROQ_API_KEY", "GROQ_REWRITE_MODEL", "SUPABASE_SECRET_KEY"):
+        voice_env.setenv(name, "x")
+    voice_env.setenv("SUPABASE_URL", "https://example.supabase.co")
+    voice_env.setenv("DATABASE_URL", "postgresql://someone:hunter2@db.example.com/postgres")
+    caplog.set_level("INFO", logger="app.runtime")
+    build_runtime()
+    assert "database: remote" in caplog.text and "hunter2" not in caplog.text

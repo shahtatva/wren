@@ -1,0 +1,38 @@
+# The local database only: npx supabase@2.121.0 db start. Production's settings live in its dashboard.
+project_id = "wren"
+
+[db]
+port = 54322
+shadow_port = 54320
+major_version = 17 # keep equal to production's
+
+[db.seed]
+enabled = true
+sql_paths = ["./seed.sql"]
+
+# On, because its migrations build auth.users, which every Wren table references.
+[auth]
+enabled = true
+site_url = "http://localhost:3000"
+
+# Wren uses only Postgres locally.
+[api]
+enabled = false
+
+[realtime]
+enabled = false
+
+[storage]
+enabled = false
+
+[studio]
+enabled = false
+
+[local_smtp]
+enabled = false
+
+[edge_runtime]
+enabled = false
+
+[analytics]
+enabled = false

@@ -16,6 +16,7 @@ __pycache__/
 
 # Supabase CLI
 supabase/.temp/
+supabase/.branches/
 
 # OS
 .DS_Store

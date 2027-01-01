@@ -1,5 +1,7 @@
 # Job-Hunt Companion — Concept & Build Plan
 
+> **Updated 2026-12-31.** Wren now leads with the mock interview, for job seekers. The [spec](spec.md) is current. Everything from "The pitch" down is the original October plan, kept as a record.
+
 ## The pitch
 
 Build a voice-first job-hunt companion that remembers your whole search, then publish what you measured about its memory system. Working name: **Wren** (swap freely).
