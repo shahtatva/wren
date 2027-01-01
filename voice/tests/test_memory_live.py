@@ -44,10 +44,10 @@ def test_no_memory_never_takes_the_session_id_it_was_given():
 
 def test_saved_turns_come_back_with_their_mock_and_role():
     turns = _history([
-        {"id": "s:t01", "speaker": "wren", "text": "Why Sprout?", "mock": 1, "as": "interviewer"},
+        {"id": "s:t01", "speaker": "wren", "text": "Why Sprout?", "mock": 1, "as": "interviewer", "q": 2},
         {"id": "s:t02", "speaker": "user", "text": "Because.", "mock": "x"},
     ])
-    assert [(t.mock, t.in_role) for t in turns] == [(1, True), (None, False)]
+    assert [(t.mock, t.in_role, t.q) for t in turns] == [(1, True, 2), (None, False, None)]
 
 
 def test_saved_turns_from_before_mocks_come_back_as_they_were():
@@ -59,9 +59,9 @@ def test_saved_turns_from_before_mocks_come_back_as_they_were():
 
 
 @pytest.mark.parametrize("saved", ["x", True, 1.5, None])
-def test_a_saved_mock_that_is_not_a_whole_number_is_ignored(saved):
-    (turn,) = _history([{"id": "s:t01", "speaker": "user", "text": "hi", "mock": saved}])
-    assert turn.mock is None
+def test_a_saved_mock_or_question_that_is_not_a_whole_number_is_ignored(saved):
+    (turn,) = _history([{"id": "s:t01", "speaker": "user", "text": "hi", "mock": saved, "q": saved}])
+    assert turn.mock is None and turn.q is None
 
 
 class FakePostgres:

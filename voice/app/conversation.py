@@ -13,7 +13,7 @@ import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Literal
+from typing import Literal, NamedTuple
 from uuid import UUID
 
 from app.memory.types import FeedbackNote, PipelineEntry, Profile, SearchHit
@@ -41,10 +41,11 @@ class HistoryTurn:
     interrupted: bool = False
     mock: int | None = None  # the id of the mock interview it belongs to
     in_role: bool = False  # Wren said it as the interviewer
+    q: int | None = None  # which planned question it asked, counting from 1 (Mock.line)
 
     def record(self) -> dict:
         """The transcript entry: {id, speaker, text}, the shape extraction reads, plus
-        interrupted, mock (the id) and as ("interviewer") when they're set."""
+        interrupted, mock (the id), as ("interviewer") and q when they're set."""
         record = {"id": self.id, "speaker": self.speaker, "text": self.text}
         if self.interrupted:
             record["interrupted"] = True
@@ -52,6 +53,8 @@ class HistoryTurn:
             record["mock"] = self.mock
         if self.in_role:
             record["as"] = "interviewer"
+        if self.q is not None:
+            record["q"] = self.q
         return record
 
 
@@ -105,23 +108,33 @@ class Conversation:
 
     def add(
         self, speaker: Literal["user", "wren"], text: str, interrupted: bool = False, *,
-        mock: int | None = None, in_role: bool = False,
+        mock: int | None = None, in_role: bool = False, q: int | None = None,
     ) -> HistoryTurn:
-        turn = HistoryTurn(self.next_turn_id(), speaker, text, interrupted, mock=mock, in_role=in_role)
+        turn = HistoryTurn(self.next_turn_id(), speaker, text, interrupted, mock=mock, in_role=in_role, q=q)
         self.turns.append(turn)
         self.last_active = time.monotonic()
         return turn
 
 
-def reply_runs(parts: Iterable[tuple[str, int | None]]) -> list[tuple[str, int | None]]:
-    """Join consecutive (text, mock id) parts that share a mock id, with spaces. A reply that
-    changes speaker saves as one turn per run."""
-    runs: list[tuple[str, int | None]] = []
-    for text, mock in parts:
-        if runs and runs[-1][1] == mock:
-            runs[-1] = (f"{runs[-1][0]} {text}", mock)
+class Run(NamedTuple):
+    """Words one speaker said in a row: the interviewer of the mock with this id, or Wren when it's None. q is
+    the planned question they asked, if they asked one."""
+
+    text: str
+    mock: int | None
+    q: int | None = None
+
+
+def reply_runs(parts: Iterable[Run]) -> list[Run]:
+    """Join consecutive parts that share a mock id, with spaces. A reply that changes speaker saves as one
+    turn per run, and a run keeps the last question asked in it."""
+    runs: list[Run] = []
+    for part in parts:
+        if runs and runs[-1].mock == part.mock:
+            last = runs[-1]
+            runs[-1] = Run(f"{last.text} {part.text}", part.mock, part.q if part.q is not None else last.q)
         else:
-            runs.append((text, mock))
+            runs.append(part)
     return runs
 
 

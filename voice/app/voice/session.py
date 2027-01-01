@@ -54,7 +54,7 @@ from uuid import UUID
 
 from fastapi import WebSocket
 
-from app.conversation import Conversation, reply_runs
+from app.conversation import Conversation, Run, reply_runs
 from app.memory.live import NoMemory, adopt, save_turns
 from app.memory.types import Used
 from app.mock import Mock, step_out_reason
@@ -105,6 +105,7 @@ class Segment:
     text: str
     mock: int | None = None  # the mock whose interviewer speaks it, or None for Wren
     switch: bool = False  # the line that hands over the floor
+    q: int | None = None  # which planned question it asks
     samples: int = 0  # 24 kHz samples sent to the browser
     started_at: float | None = None  # when the browser started playing it
     played: bool = False  # the browser finished it, or it had no audio
@@ -665,7 +666,7 @@ class VoiceSession:
                     if spoken.switch:  # run_turn handed over the floor in this same step: this is its mock
                         reply.switched_to, reply.turns_at_switch = self.convo.mock, len(self.convo.turns)
                         await self._reply_send(reply, mock_message(reply.switched_to))
-                    seg = Segment(len(reply.segments), spoken, mock=spoken.mock, switch=spoken.switch)
+                    seg = Segment(len(reply.segments), spoken, mock=spoken.mock, switch=spoken.switch, q=spoken.q)
                     reply.segments.append(seg)
                     message = {"type": "segment", "turn": reply.no, "seg": seg.index, "text": spoken}
                     if seg.mock is not None:
@@ -855,11 +856,13 @@ class VoiceSession:
             # A control (asking Wren to stop listening) is said to Wren, not the interviewer: it isn't an answer.
             theirs = before.id if before is not None and before.on and reply.fixed is None else None
             records.append(self.convo.add("user", reply.user_text, mock=theirs).record())
-        runs = reply_runs((words, seg.mock) for seg, words in heard)
+        runs = reply_runs(Run(words, seg.mock, seg.q) for seg, words in heard)  # a question counts once part was heard
         cut = " ".join(words for _, words in heard) != reply.full_text()
-        for i, (text, mock) in enumerate(runs):
+        for i, (text, mock, q) in enumerate(runs):
             last = i == len(runs) - 1
-            wren = self.convo.add("wren", text, interrupted=cut and last, mock=mock, in_role=mock is not None).record()
+            wren = self.convo.add(
+                "wren", text, interrupted=cut and last, mock=mock, in_role=mock is not None, q=q
+            ).record()
             if i == 0:
                 wren["metrics"] = reply.timing.record()
             records.append(wren)

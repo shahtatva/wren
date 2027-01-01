@@ -23,16 +23,20 @@ also say Wren is an AI (_fits_first_opening). A miss is asked for once more, kee
 then Wren says the lead's fixed line.
 
 Mock interviews. Wren starts one by writing a cue, [mock: company], instead of talking. The
-cue is caught before it's spoken: Wren says its switch line, an interviewer introduces itself,
-and a separate interviewer prompt asks the first question, all in the same turn. While the
-mock is on, the user's words go to the interviewer, with no retrieval: it sees only its card
-and the mock's own lines. Its last question, "What questions do you have for me?", is scripted
-(CLOSER). On that turn the interviewer's model call only reacts, and the code keeps one sentence
-of it that asks nothing, then speaks the question. A pickup's question asked again doesn't count
-as a new one (Mock.reasks). Every segment says who speaks it (Spoken).
+cue is caught before it's spoken: Wren says its switch line, an interviewer introduces itself
+and asks its first question, all in the same turn and with no second model call. While the mock
+is on, the user's words go to the interviewer, with no retrieval: it sees only its card and the
+mock's own lines. Every segment says who speaks it (Spoken).
+
+The questions are planned (app/mock.py), and the code asks them, word for word. The interviewer's
+model call only reacts to an answer, and after the first answer to a question it can ask one
+follow-up, or write [move on]. The code keeps one sentence that asks nothing and that one
+follow-up (_one_reaction), then asks the next planned question if there was no follow-up. When
+they ask something back, it's one sentence, then the question they're on again. A planned
+question's line carries its number (Spoken.q), so the next turn finds its place in the saved lines.
 
 Stepping out. Before the interviewer answers, the code checks the user's words (step_out_reason),
-and ends the mock for the interviewer once it runs two turns past its questions. The interviewer
+and ends the mock for the interviewer once it runs two turns past its last question. The interviewer
 can also hand the floor back by writing [step out]. Either way Wren says "Stepping out. It's me
 again." and answers as itself, with the mock word for word in its prompt and an instruction that
 fits why it stepped out: debrief it, hold the debrief, or say it's an AI. That reply gets more room
@@ -67,10 +71,11 @@ from zoneinfo import ZoneInfo
 from app.conversation import Conversation, HistoryTurn, Retrieved
 from app.memory.types import FeedbackNote, PipelineEntry, Profile, SearchHit
 from app.mock import (
-    CLOSER, CLOSER_LEAD, STEP_BACK_IN, STEP_IN, STEP_OUT, Cue, CueFilter, Mock, interviewer_name, interviewer_title,
-    is_crisis, plain_company, resolve_target, same_company, step_out_reason,
+    AGAIN_LEAD, NEXT_LEAD, STEP_BACK_IN, STEP_IN, STEP_OUT, Cue, CueFilter, Mock, Place, Target, asks_back,
+    interviewer_name, interviewer_title, is_crisis, place_in, plain_company, resolve_target, same_company, step_out_reason,
 )
 from app.opener import Lead, choose_lead, fixed_line
+from app.questions import asks
 from app.voice import clock
 from app.voice.metrics import TurnTiming
 from app.voice.segment import Segmenter
@@ -82,7 +87,6 @@ PROMPTS = Path(__file__).resolve().parent / "prompts"
 CUT_OFF = " [cut off here. They didn't hear the rest]"
 OPENING = "[The session just started.]"
 INTERVIEW_START = "[The interview starts now.]"
-INTERVIEW_RESUME = "[The interview picks back up after a break.]"
 ROLE_MARK = "[As the interviewer] "  # starts a line Wren spoke in role, in Wren's own history
 # What Wren says when the owner asks it to stop listening, in a mock too: a control breaks role (wren-voice).
 MUTED_LINE = "Okay, I've stopped listening. Tap Unmute to talk again, or type to me."
@@ -103,8 +107,6 @@ CRISIS_LINE = (
 # for word, which sounded like Wren wasn't listening (the owner's live check, 2026-12-19). It never matches the
 # crisis pattern either, even heard back with "you" as "I".
 CRISIS_AGAIN_LINE = "I hear you. You can call or text nine eight eight any time. If you need help right away, call nine one one."
-# When the interviewer's first question fails twice, there's no answer to ask for again, so it starts simple.
-FIRST_QUESTION_LINE = "Let's start simple. Walk me through your background."
 
 # What Wren does with the mock in its prompt (debrief.md), by why it took the floor back this turn.
 DEBRIEF = (  # done, or stop after an answer
@@ -140,12 +142,6 @@ _SENTENCE_END = re.compile(_END_MARK + "$")
 # "...ready.Whenever you're ready, ...": a sentence end with no space, then a word that starts a
 # sentence. Not "Ph.D.", "Socket.IO" or "www.LinkedIn.com": the next word must look like a word.
 _GLUED_ANSWER = re.compile(r"(?<=[a-z0-9])" + _END_MARK + r"(?=(?:[A-Z][a-z]+|[AI])[\s,;:!?.'\u2019])")
-# A sentence that asks something: it ends on a question mark, closing quotes or brackets allowed, or it opens with
-# a verb that asks, after an "Okay," or "So," or not: "Tell me more about that.", "Walk me through the numbers."
-_ENDS_ON_QUESTION = re.compile(r"\?[\"'\u201d\u2019)\]]*$")
-_ASK_VERB = re.compile(
-    r"^\W*(?:(?:okay|ok|so|now|and|please)\W+)*(?:tell|walk|describe|explain|share|give|talk)\b", re.IGNORECASE
-)
 
 # A spoken line that claims to be human or a real person. Normalized to straight apostrophes first.
 _APOSTROPHES = str.maketrans("‘’", "''")
@@ -194,14 +190,16 @@ class Chat(Protocol):
 
 class Spoken(str):
     """A segment to say, and who says it: Wren, or with mock set, that mock's interviewer. switch
-    marks the line that hands over the floor. It's a str, so code that only wants the words keeps working."""
+    marks the line that hands over the floor, and q is which planned question it asks (Mock.line). It's a
+    str, so code that only wants the words keeps working."""
 
     mock: int | None
     switch: bool
+    q: int | None
 
-    def __new__(cls, text: str, mock: int | None = None, switch: bool = False) -> Self:
+    def __new__(cls, text: str, mock: int | None = None, switch: bool = False, q: int | None = None) -> Self:
         spoken = super().__new__(cls, text)
-        spoken.mock, spoken.switch = mock, switch
+        spoken.mock, spoken.switch, spoken.q = mock, switch, q
         return spoken
 
 
@@ -209,20 +207,14 @@ def ends_a_sentence(text: str) -> bool:
     return _SENTENCE_END.search(text.rstrip()) is not None
 
 
-def _asks(sentence: str) -> bool:
-    """Whether a sentence asks something (_ENDS_ON_QUESTION, _ASK_VERB)."""
-    sentence = sentence.strip()
-    return _ENDS_ON_QUESTION.search(sentence) is not None or _ASK_VERB.match(sentence) is not None
-
-
 OPENING_SENTENCES, OPENING_WORDS = 2, 20  # the user's limit: one or two sentences, under twenty words in total
 
 
 def _fits_opening(segments: list[str]) -> bool:
     """Whether the opening keeps its shape: two sentences at most, under twenty words in total, and a question
-    only as its last sentence (_asks)."""
+    only as its last sentence (questions.asks)."""
     words = sum(len(segment.split()) for segment in segments)
-    return len(segments) <= OPENING_SENTENCES and words < OPENING_WORDS and not any(map(_asks, segments[:-1]))
+    return len(segments) <= OPENING_SENTENCES and words < OPENING_WORDS and not any(map(asks, segments[:-1]))
 
 
 # Saying that Wren is an AI, which the first session's opening must do (wren-voice, spec feature 7).
@@ -417,12 +409,6 @@ def _mock_turns(convo: Conversation, mock: Mock) -> list[HistoryTurn]:
     return [turn for turn in convo.turns if turn.mock == mock.id]
 
 
-def _questions_asked(convo: Conversation, mock: Mock) -> int:
-    """How many questions the interviewer has asked: its saved lines in the mock, less the ones where a pickup
-    asked its question again."""
-    return sum(turn.in_role for turn in _mock_turns(convo, mock)) - mock.reasks
-
-
 def _shown_mock(convo: Conversation, history: list[HistoryTurn], step_out: str | None) -> Mock | None:
     """The mock Wren sees word for word: the one it just stepped out of, or the last one while any of its
     lines are among the recent turns. After a crisis, only the turn that stepped out sees it: practice waits
@@ -505,39 +491,50 @@ def _candidate(profile: Profile | None) -> str:
     return " ".join(part if ends_a_sentence(part) else f"{part}." for part in parts) or "not given"
 
 
-def _next_step(asked: int, total: int, *, resumed: bool = False) -> str:
-    """What the interviewer does next, from how many questions it has asked (_questions_asked). On a
-    pickup, wherever it was, it asks the question it was on again. Before the last question it only
-    reacts: _interview speaks "What questions do you have for me?" after it."""
-    if resumed:
-        return "You're picking the interview back up. Ask the question you were on again, in your own words."
-    if asked == 0:
-        return "You've just introduced yourself. Ask your first question."
-    if asked < total - 1:
-        return f"Ask your next question. You've asked {asked} of {total}."
-    if asked == total - 1:
-        return (
-            "React to their answer in one short sentence, with no question. The closing question is asked for you"
-            " after it."
-        )
-    return (
+Step = Literal["first_answer", "later_answer", "asked_back", "past_the_closer"]
+
+
+def _step(mock: Mock, place: Place, user_text: str) -> Step:
+    """What the interviewer does with these words, from where the mock is."""
+    if place.question >= mock.closer:
+        return "past_the_closer"
+    if asks_back(user_text):
+        return "asked_back"
+    return "later_answer" if place.since else "first_answer"
+
+
+_NEXT_STEP: dict[Step, str] = {
+    "first_answer": (
+        "Check their answer against each part of what a complete answer has. A long answer can still leave a part"
+        " out. If something is missing or vague, ask one short question about the first part that is, and nothing"
+        " else. If every part is there, don't ask anything. Write one short, neutral sentence that picks up a detail"
+        " they gave, then [move on], like this: So the second email is what worked. [move on]"
+    ),
+    "later_answer": (
+        "React to their answer in one short, neutral sentence that picks up a detail they gave, with no question."
+        " Your next question is asked for you after it."
+    ),
+    "asked_back": (
+        "They asked you something. Answer it in one short sentence, in general terms, with no question. If they ask"
+        " what kind of example counts, one from work, school or anywhere else is fine. The question they're on is"
+        " asked again for you after it."
+    ),
+    "past_the_closer": (
         "You've asked all your questions. If they asked you anything, answer in a sentence or two, in general terms."
         " Then thank them in one short sentence and write [step out]. Don't ask anything more."
-    )
+    ),
+}
 
 
-def build_interviewer_messages(
-    convo: Conversation, user_text: str | None, tuning: Tuning, *, resumed: bool = False
-) -> list[dict]:
-    """The interviewer's context: its card, a fixed start line, then this mock's lines and nothing else,
-    with no memories. user_text is their answer, or None when the interviewer speaks first: at the
-    start of the mock, or when it picks back up (resumed). A pickup ends on the interviewer's last line,
-    leaving out what they said after it: that made Wren step out, and Wren already answered it."""
+def build_interviewer_messages(convo: Conversation, user_text: str) -> list[dict]:
+    """The interviewer's context: its card, a fixed start line, this mock's lines and nothing else, with no
+    memories, then the user's words. The card has the planned question they're on and what a complete answer to
+    it has, and never the ones still to come: the code asks those."""
     mock = convo.mock
     assert mock is not None, "only a conversation with a mock has an interviewer"
     turns = _mock_turns(convo, mock)
-    while resumed and turns and not turns[-1].in_role:
-        turns.pop()
+    place = place_in(mock, turns)
+    n = max(place.question, 1)
     target = mock.target
     system = _prompt("interviewer.md").format(
         name=mock.name,
@@ -546,16 +543,16 @@ def build_interviewer_messages(
         company=target.company or "not named. Don't invent one.",
         role=target.role or "not named",
         stage=target.stage or "a first-round interview",
+        summary=target.summary or "not given",
         notes=target.notes or "none",
         candidate=_candidate(convo.background.profile),
-        next_step=_next_step(_questions_asked(convo, mock), tuning.mock_questions, resumed=resumed),
+        question=mock.line(n),
+        shows="Nothing. It's their turn to ask." if n == mock.closer else mock.questions[n - 1].shows,
+        next_step=_NEXT_STEP[_step(mock, place, user_text)],
     )
     messages = [{"role": "system", "content": system}, {"role": "user", "content": INTERVIEW_START}]
     messages += [_message(turn, mark_role=False) for turn in turns]
-    if user_text is not None:
-        messages.append({"role": "user", "content": user_text})
-    if resumed:
-        messages.append({"role": "user", "content": INTERVIEW_RESUME})
+    messages.append({"role": "user", "content": user_text})
     return _alternating(messages)
 
 
@@ -624,30 +621,42 @@ async def _interview(
     tuning: Tuning, utcnow: Callable[[], datetime],
 ) -> AsyncIterator[Spoken]:
     """The user's words while the interviewer has the floor. The code checks them first, and ends a mock
-    that runs two turns past its questions. If neither stops it, the interviewer answers in role, and can
-    hand the floor back with [step out]. When Wren takes the floor back, it says so, then answers with the
-    mock in view."""
-    asked = _questions_asked(convo, mock)  # before this turn
+    that runs two turns past its closer. If neither stops it, the interviewer reacts in role, and can hand
+    the floor back with [step out]. Unless it asked a follow-up, the code then asks the next planned
+    question, or the one they're on again when they asked something back. When Wren takes the floor back,
+    it says so, then answers with the mock in view."""
+    place = place_in(mock, _mock_turns(convo, mock))  # before this turn
+    step = _step(mock, place, user_text)
+    closed = step == "past_the_closer"
     unsaved = [_unsaved(mock, "user", user_text)]  # spoken while the interviewer had the floor
-    reason = step_out_reason(user_text) or ("done" if asked >= tuning.mock_questions + 2 else None)
+    reason = step_out_reason(user_text) or ("done" if closed and len(place.since) >= 2 else None)
+    if reason is None and place.question == 0:  # cut off before they heard a question, so there's no answer to react to
+        for spoken in _first_question(mock, place):
+            yield spoken
+        return
     if reason is None:
-        # Before the last question, the model only reacts, and can still step out. The question itself is scripted,
-        # and it's the turn's only one: the reaction keeps one sentence that asks nothing (_one_reaction).
-        closing = asked == tuning.mock_questions - 1
         cues, said = CueFilter(), []
-        messages = build_interviewer_messages(convo, user_text, tuning)
-        reply = _reply(messages, chat, timing, cues, mock=mock.id, fallback=CLOSER_LEAD if closing else RETRY_LINE)
-        async with aclosing(_one_reaction(reply, timing) if closing else reply) as lines:
+        lead = AGAIN_LEAD if step == "asked_back" else NEXT_LEAD
+        reply = _reply(
+            build_interviewer_messages(convo, user_text), chat, timing, cues, mock=mock.id,
+            fallback=RETRY_LINE if closed else lead, acts_on=("step_out",) if closed else ("step_out", "move_on"),
+        )
+        if not closed:
+            reply = _one_reaction(reply, timing, follow_up=step == "first_answer")
+        async with aclosing(reply) as lines:
             async for spoken in lines:
                 said.append(spoken)
                 yield spoken
-        if cues.cue is None:  # the interview goes on
-            if closing:
-                if not said:  # every sentence of the reaction asked something
-                    yield Spoken(CLOSER_LEAD, mock=mock.id)
-                yield Spoken(CLOSER, mock=mock.id)
+        if cues.cue is None or cues.cue.kind == "move_on":  # the interview goes on
+            if closed or any(map(asks, said)):  # answering them was the turn, or the follow-up is
+                return
+            if not said:  # only a cue, or nothing but questions it mustn't ask
+                yield Spoken(lead, mock=mock.id)
+            n = place.question + 1
+            line, q = place.asking(mock) if step == "asked_back" else (mock.line(n), n)
+            yield Spoken(line, mock=mock.id, q=q)
             return
-        reason = "done" if asked >= tuning.mock_questions else "cue"
+        reason = "done" if closed else "cue"
         if said:
             unsaved.append(_unsaved(mock, "wren", " ".join(said)))
     convo.mock = replace(mock, on=False, resumable=reason in _RESUMABLE, last_step_out=reason)
@@ -660,28 +669,40 @@ async def _interview(
             yield spoken
 
 
-async def _one_reaction(reply: AsyncIterator[Spoken], timing: TurnTiming) -> AsyncIterator[Spoken]:
-    """The closing turn's reaction, which comes before the scripted closer: its first sentence that asks
-    nothing (_asks). A sentence that asks something isn't spoken, and nor is any after the first. The
-    reply is still read to its end, so a [step out] after them steps out, and dropping a sentence never
-    asks the model again. The turn records reply_repair "dropped_question", unless the claim guard,
-    which comes first, dropped a claim."""
-    kept, asked, more = False, False, False
+def _first_question(mock: Mock, place: Place) -> list[Spoken]:
+    """The interviewer's opening lines: its introduction, unless they've heard some of it, then question one."""
+    introduction = [] if place.introduced else [Spoken(mock.introduction(), mock=mock.id)]
+    return [*introduction, Spoken(mock.line(1), mock=mock.id, q=1)]
+
+
+async def _one_reaction(
+    reply: AsyncIterator[Spoken], timing: TurnTiming, *, follow_up: bool
+) -> AsyncIterator[Spoken]:
+    """What's kept of the interviewer's reply, before a planned question: its first sentence that asks nothing
+    (questions.asks), then with follow_up, its first that asks something. Nothing after the follow-up is kept,
+    and no other sentence is spoken. The reply is still read to its end, so a [step out] after them steps out,
+    and dropping a sentence never asks the model again. A dropped question records reply_repair
+    "dropped_question", unless the claim guard, which comes first, dropped a claim."""
+    stated, followed_up, dropped, more = False, False, False, False
     async with aclosing(reply) as sentences:
         async for spoken in sentences:
-            if _asks(spoken):
-                asked = True
-            elif kept:
+            if asks(spoken):
+                if not follow_up or followed_up:
+                    dropped = True
+                    continue
+                followed_up = True
+            elif stated or followed_up:
                 more = True
+                continue
             else:
-                kept = True
-                yield spoken
-    if asked:
-        logger.warning("chat model %s asked a question in the closing reaction, dropped it", timing.model)
+                stated = True
+            yield spoken
+    if dropped:
+        logger.warning("chat model %s asked a question that isn't its to ask, dropped it", timing.model)
         if timing.reply_repair != "dropped_claim":
             timing.reply_repair = "dropped_question"
     if more:
-        logger.warning("chat model %s reacted in more than one sentence on the closing turn, kept the first", timing.model)
+        logger.warning("chat model %s reacted in more than one sentence, kept the first", timing.model)
 
 
 async def _wren(
@@ -711,8 +732,8 @@ async def _wren(
     max_tokens = tuning.max_step_out_tokens if in_view else None
     interviewer = convo.mock.name if convo.mock is not None else None  # Wren never speaks as the interviewer
     reply = _reply(
-        messages, chat, timing, cues, mock=None, fallback=fallback, max_tokens=max_tokens, interviewer=interviewer,
-        fits=fits,
+        messages, chat, timing, cues, mock=None, fallback=fallback, acts_on=("mock",), max_tokens=max_tokens,
+        interviewer=interviewer, fits=fits,
     )
     async with aclosing(reply) as reply:
         async for spoken in reply:
@@ -720,9 +741,11 @@ async def _wren(
     if cues is not None and cues.cue is not None:
         mock = convo.mock
         if mock is not None and _resumes(mock, cues.cue):
-            switch = _pick_back_up(convo, mock, chat, timing, tuning)
+            switch = _pick_back_up(convo, mock, timing)
         else:
-            switch = _hand_off(convo, cues.cue, chat, timing, tuning)
+            background = convo.background
+            roles = background.profile.target_roles if background.profile else ()
+            switch = _hand_off(convo, resolve_target(plain_company(cues.cue.company), background.pipeline, roles), timing)
         async with aclosing(switch) as lines:
             async for spoken in lines:
                 yield spoken
@@ -750,25 +773,15 @@ async def _retrieve_memories(
     return hits
 
 
-async def _hand_off(
-    convo: Conversation, cue: Cue, chat: Chat, timing: TurnTiming, tuning: Tuning
-) -> AsyncIterator[Spoken]:
-    """Start the mock Wren cued: Wren's switch line, the interviewer's introduction, then its first question."""
-    background = convo.background
-    roles = background.profile.target_roles if background.profile else ()
-    target = resolve_target(plain_company(cue.company), background.pipeline, roles)
+async def _hand_off(convo: Conversation, target: Target, timing: TurnTiming) -> AsyncIterator[Spoken]:
+    """Start a mock for this target: Wren's switch line, the interviewer's introduction, then its first question.
+    All of it is scripted, so nothing waits on a model."""
     mock_id = convo.next_mock_id()
-    name = interviewer_name(convo.session_id, mock_id, avoid=_first_name(background.profile))
+    name = interviewer_name(convo.session_id, mock_id, avoid=_first_name(convo.background.profile))
     mock = Mock(mock_id, name, interviewer_title(target.stage), target)
     convo.mock, timing.switch = mock, "mock_start"
-    for spoken in _switch_lines(STEP_IN):
+    for spoken in (*_switch_lines(STEP_IN), *_first_question(mock, place_in(mock, ()))):
         yield spoken
-    yield Spoken(mock.introduction(), mock=mock.id)
-    messages = build_interviewer_messages(convo, None, tuning)
-    first = _reply(messages, chat, timing, None, mock=mock.id, fallback=FIRST_QUESTION_LINE)
-    async with aclosing(first) as reply:
-        async for spoken in reply:
-            yield spoken
 
 
 def _resumes(mock: Mock, cue: Cue) -> bool:
@@ -777,23 +790,23 @@ def _resumes(mock: Mock, cue: Cue) -> bool:
     return mock.resumable and (company is None or same_company(company, mock.target.company))
 
 
-async def _pick_back_up(
-    convo: Conversation, mock: Mock, chat: Chat, timing: TurnTiming, tuning: Tuning
-) -> AsyncIterator[Spoken]:
-    """Resume the paused mock, with the same interviewer and question count: Wren's switch line, then the
-    interviewer asks the question it was on again. If that call fails twice, it says its last line as saved.
-    That line is saved in role, but it isn't a new question, so reasks counts it out (_questions_asked). An
-    undo puts back the mock as it was, with its count."""
-    mock = replace(mock, on=True, resumable=False, last_step_out=None, reasks=mock.reasks + 1)
+async def _pick_back_up(convo: Conversation, mock: Mock, timing: TurnTiming) -> AsyncIterator[Spoken]:
+    """Resume the paused mock, with the same interviewer and no model call: Wren's switch line, then the question
+    they were on, again. The last thing they said in the mock made Wren step out, so it's left out, and so is
+    whatever the interviewer said to it."""
+    lines = _mock_turns(convo, mock)
+    last = max((i for i, turn in enumerate(lines) if turn.speaker == "user"), default=len(lines))
+    place = place_in(mock, lines[:last])
+    mock = replace(mock, on=True, resumable=False, last_step_out=None)
     convo.mock, timing.switch = mock, "mock_resume"
     for spoken in _switch_lines(STEP_BACK_IN):
         yield spoken
-    messages = build_interviewer_messages(convo, None, tuning, resumed=True)
-    said = [turn.text for turn in _mock_turns(convo, mock) if turn.in_role]
-    fallback = said[-1] if said else FIRST_QUESTION_LINE
-    async with aclosing(_reply(messages, chat, timing, None, mock=mock.id, fallback=fallback)) as reply:
-        async for spoken in reply:
+    if place.question == 0:
+        for spoken in _first_question(mock, place):
             yield spoken
+    else:
+        line, q = place.asking(mock)
+        yield Spoken(line, mock=mock.id, q=q)
 
 
 def _switch_lines(lines: tuple[str, ...]) -> list[Spoken]:
@@ -813,15 +826,17 @@ _COPIED_BACK = ("model", "chat_fallback", "finish_reason", "completion_tokens", 
 
 async def _reply(
     messages: list[dict], chat: Chat, timing: TurnTiming, cues: CueFilter | None, *, mock: int | None, fallback: str,
-    max_tokens: int | None = None, interviewer: str | None = None, fits: Callable[[list[str]], bool] | None = None,
+    acts_on: tuple[str, ...] = (), max_tokens: int | None = None, interviewer: str | None = None,
+    fits: Callable[[list[str]], bool] | None = None,
 ) -> AsyncIterator[Spoken]:
     """One model call's reply, as segments spoken by Wren (mock=None) or by that mock's interviewer.
 
     A reply with no whole sentence is asked for once more, before any of it is spoken, and if that
     fails too, fallback is said instead. Each attempt runs through a cue filter, so a cue is never
-    spoken, and it ends the reply. Pass cues when the caller acts on its speaker's cue, [mock] for
-    Wren or [step out] for the interviewer: that cue counts as a whole reply, and cues.cue holds it
-    afterwards. Any other cue is dropped, so a reply that was only a dropped cue is asked for again.
+    spoken, and it ends the reply. Pass cues when the caller acts on some, and acts_on says which kinds:
+    [mock] for Wren, [step out] and [move on] for the interviewer. Such a cue counts as a whole reply, and
+    cues.cue holds it afterwards. Any other cue is dropped, so a reply that was only a dropped cue is asked
+    for again.
     max_tokens, when given, replaces the chat's usual cap for every attempt.
 
     A sentence that claims to be human or a real person is never spoken (claims_to_be_human). It ends
@@ -838,7 +853,6 @@ async def _reply(
     segment) writes the turn's timing. A later one writes a scratch timing and copies back what it
     says about the model (_COPIED_BACK). context_tokens adds each prompt once, however many attempts.
     """
-    own_cue = "mock" if mock is None else "step_out"  # Wren hands the floor over, the interviewer hands it back
     found = cues if cues is not None else CueFilter()
     cap = {} if max_tokens is None else {"max_tokens": max_tokens}  # like retry, passed only when it isn't the usual
     name_to_guard = interviewer if mock is None else None  # the interviewer itself may say its own name
@@ -884,7 +898,7 @@ async def _reply(
                     call.model, len(held), sum(len(text.split()) for text in held),
                     " again" if attempt else ", asking again",
                 )
-            if found.cue is not None and (cues is None or found.cue.kind != own_cue):
+            if found.cue is not None and (cues is None or found.cue.kind not in acts_on):
                 logger.warning("chat model %s wrote %s where it isn't acted on, dropped it", call.model, found.cue)
                 found.reset()
             if claim is not None:  # the sentence, cut short, so a line the patterns took wrongly can be found later

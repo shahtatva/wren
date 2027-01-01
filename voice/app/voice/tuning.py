@@ -56,7 +56,6 @@ class Tuning:
     knows_saving_window_s: float = 600.0  # "What Wren knows" says it's saving for a session that ended this recently
     extract_since: datetime | None = EXTRACTION_SHIPPED  # the sweep skips sessions that started earlier; None takes all
     usage_tracked_since: datetime | None = USAGE_TRACKING_SHIPPED  # compaction drops only memories created later
-    mock_questions: int = 4  # an interviewer's main questions; the last is "what questions do you have for me?"
     max_reply_tokens: int = 400
     max_step_out_tokens: int = 800  # the reply after a step-out: debriefs ran into the usual cap and lost their fix
     playback_grace_s: float = 3.0  # finish a reply this long after its audio should have ended, played or not

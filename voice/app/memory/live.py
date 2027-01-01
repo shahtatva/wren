@@ -118,9 +118,10 @@ class NoMemory:
         raise MemoryOff(self.status)
 
 
-def _mock_id(saved) -> int | None:
-    """The mock a saved turn belongs to. The transcript is jsonb, so anything but a whole
-    number is ignored, and that includes a bool, which isinstance() takes for an int."""
+def _whole(saved) -> int | None:
+    """A whole number saved with a turn: the mock it belongs to, or the planned question it asked. The
+    transcript is jsonb, so anything else is ignored, and that includes a bool, which isinstance() takes
+    for an int."""
     return saved if isinstance(saved, int) and not isinstance(saved, bool) else None
 
 
@@ -128,7 +129,7 @@ def _history(transcript: list[dict]) -> list[HistoryTurn]:
     return [
         HistoryTurn(
             t["id"], t["speaker"], t["text"], bool(t.get("interrupted")),
-            mock=_mock_id(t.get("mock")), in_role=t.get("as") == "interviewer",
+            mock=_whole(t.get("mock")), in_role=t.get("as") == "interviewer", q=_whole(t.get("q")),
         )
         for t in transcript
         if t.get("speaker") in ("user", "wren")

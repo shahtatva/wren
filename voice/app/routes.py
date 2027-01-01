@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from starlette.websockets import WebSocketDisconnect
 from typing import Annotated, Literal
 
-from app.conversation import Conversation, reply_runs
+from app.conversation import Conversation, Run, reply_runs
 from app.memory.live import adopt, save_turns
 from app.memory.types import Used
 from app.runtime import Runtime, get_runtime
@@ -166,8 +166,8 @@ async def post_turn(body: TurnRequest, request: Request) -> Response:
             # interviewer had the floor. Wren's save one turn per speaker.
             theirs = floor.id if floor is not None and floor.on else None
             records = [convo.add("user", body.text, mock=theirs).record()]
-            for text, mock in reply_runs((spoken, spoken.mock) for spoken in said):
-                records.append(convo.add("wren", text, mock=mock, in_role=mock is not None).record())
+            for text, mock, q in reply_runs(Run(spoken, spoken.mock, spoken.q) for spoken in said):
+                records.append(convo.add("wren", text, mock=mock, in_role=mock is not None, q=q).record())
         if timing.outcome == "failed":
             yield json.dumps({"type": "error", "code": "reply_failed", "message": REPLY_FAILED}) + "\n"
         # A save that fails twice is only logged: the reply stands, as it does on the voice socket.

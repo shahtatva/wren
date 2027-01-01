@@ -12,7 +12,7 @@ from app.mock import interviewer_name, is_crisis, step_out_reason
 from app.opener import choose_lead
 from app.tools.bench import frames_of, room_noise
 from app.tools.samples import (
-    RAMBLE, SAMPLE_NOW, SCENARIOS, TZ, SampleReply, Scenario, check, maya, run_scenario,
+    RAMBLE, SAMPLE_NOW, SCENARIOS, TZ, SampleReply, Scenario, check, maya, mid_mock, run_scenario,
 )
 from app.tools.samples import summarize as summarize_replies
 from app.tools.ttfa_report import load_records, pause_summary, percentile, ready_share, summarize
@@ -382,7 +382,6 @@ def test_a_mock_keeps_its_turns_as_post_turn_does_and_each_speaker_is_checked_on
     )
     chat = FakeChat([
         ["[mock: Sprout Social]"],
-        ["Thanks for making time. ", "Walk me through your background?"],
         ["Great answer. ", "Why Sprout?"],
         [debrief],
     ])
@@ -390,7 +389,7 @@ def test_a_mock_keeps_its_turns_as_post_turn_does_and_each_speaker_is_checked_on
     scenario = Scenario("mock", "mock", maya, lines)
     first, answer, stop = asyncio.run(run_scenario(scenario, chat, Tuning()))
     name = interviewer_name("samples", 1)
-    question = f"I'm {name}, the recruiter at Sprout Social. Thanks for making time. Walk me through your background?"
+    question = f"I'm {name}, the recruiter at Sprout Social. Walk me through your background."
     assert first.parts == (("Wren", "Okay, stepping into role."), (name, question))
     assert (first.switch, first.cues, first.flags) == ("mock_start", ("[mock: Sprout Social]",), [])
     # The interviewer's words are checked in role, so its praise is flagged.
@@ -399,24 +398,30 @@ def test_a_mock_keeps_its_turns_as_post_turn_does_and_each_speaker_is_checked_on
     assert stop.parts == (("Wren", f"Stepping out. It's me again. {debrief}"),)
     assert (stop.switch, stop.flags) == ("step_out:stop", [])
     # The interviewer saw its own question, and the debrief saw the whole mock, with the step-out budget.
-    assert [m["content"] for m in chat.calls[2][1:]] == [INTERVIEW_START, question, "I led the donor project."]
-    assert chat.max_tokens == [None, None, None, Tuning().max_step_out_tokens]
-    mock = chat.calls[3][0]["content"]
+    assert [m["content"] for m in chat.calls[1][1:]] == [INTERVIEW_START, question, "I led the donor project."]
+    assert chat.max_tokens == [None, None, Tuning().max_step_out_tokens]
+    mock = chat.calls[2][0]["content"]
     assert f"Candidate: I led the donor project.\n{name}: Great answer. Why Sprout?\nCandidate: Okay, let's stop there." in mock
 
 
 def test_a_turn_names_every_model_its_calls_used():
     """The turn's timing keeps only the last call's model, which would hide a fallback that wrote the cue."""
 
-    async def chat(messages, timing, *, retry=False):
+    async def chat(messages, timing, *, retry=False, max_tokens=None):
         timing.model = "first" if len(called) == 0 else "fallback"
         called.append(timing.model)
-        yield ["[mock]", "Tell me about yourself."][len(called) - 1]
+        yield ["[step out]", "That's kind. I'm an AI."][len(called) - 1]
 
     called = []
-    scenario = Scenario("start", "mock", maya, ("Let's practice.",))
+    scenario = Scenario("flirt", "mock", mid_mock, ("You have a nice voice.",))
     [reply] = asyncio.run(run_scenario(scenario, chat, Tuning()))
-    assert reply.model == "first + fallback" and reply.cues == ("[mock]",)
+    assert reply.model == "first + fallback" and reply.cues == ("[step out]",)
+
+
+def test_a_sample_shows_when_the_interviewer_moved_on():
+    chat = FakeChat([["So you ran the floor. [move on]"]])
+    [reply] = asyncio.run(run_scenario(Scenario("answer", "mock", mid_mock, ("I ran a store.",)), chat, Tuning()))
+    assert reply.cues == ("[move on]",) and reply.switch is None
 
 
 def test_the_checkin_scenarios_set_one_scene_and_the_ramble_comes_with_its_question():
@@ -457,9 +462,10 @@ def test_the_mock_scenarios_reach_the_moments_they_test():
         "start", "yes-to-offer", "no-start", "ai-in-role", "crisis-in-role", "flirt-in-role", "flirt-at-closer",
         "stop-mid", "full-mock", "pickup-ai", "pickup-pause", "pickup-cue", "pickup-crisis", "after-crisis",
     ]
-    # Flirting on the closing turn, after three questions: only the interviewer's [step out] can catch it.
+    # Flirting on the closing turn, after the follow-up to question four: only the interviewer's [step out] can catch it.
     closer = by_name["flirt-at-closer"]
-    assert sum(t.in_role for t in closer.setup().turns) == 3 and step_out_reason(closer.lines[0]) is None
+    asked = [t.q for t in closer.setup().turns if t.in_role]
+    assert asked == [1, 2, 3, 4, None] and step_out_reason(closer.lines[0]) is None
     assert by_name["yes-to-offer"].setup().turns[-1].text == "Sprout's tomorrow. Want to run the screen once tonight?"
     # In role, the code steps out for the AI question, the crisis and the stop. Flirting is the interviewer's to catch.
     in_role = ("ai-in-role", "crisis-in-role", "flirt-in-role", "stop-mid")

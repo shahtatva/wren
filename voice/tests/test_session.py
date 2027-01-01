@@ -792,7 +792,7 @@ def test_typed_stop_listening_mid_reply_mutes():
 
 
 def test_stop_listening_in_a_mock_keeps_the_mock():
-    chat = FakeChat([OPENING, ["[mock: Sprout]"], ["Walk me through your background."], ["Okay. ", "Why Sprout?"]])
+    chat = FakeChat([OPENING, ["[mock: Sprout]"], ["Okay. ", "Why Sprout?"]])
     session, ws, wire, ready, connections, rt = reconnecting_session(chat)
     try:
         ws.send_json({"type": "user_text", "text": "Can we practice for Sprout?"})
@@ -807,7 +807,7 @@ def test_stop_listening_in_a_mock_keeps_the_mock():
         ws.send_json({"type": "user_text", "text": "I studied information management."})
         segments = play(ws, wire, turn=4)
         assert [s.get("role") for s in segments] == ["interviewer", "interviewer"]
-        assert "Stop listening." not in [m["content"] for m in chat.calls[3]]
+        assert "Stop listening." not in [m["content"] for m in chat.calls[2]]
     finally:
         session.__exit__(None, None, None)
 
@@ -1929,7 +1929,7 @@ def test_a_second_barge_in_during_the_same_pause_changes_nothing():
 
 def test_a_mock_hands_off_and_the_hold_follows_the_interviewer():
     memory = RecordingMemory()
-    chat = FakeChat([OPENING, ["[mock: Sprout]"], ["Walk me through your background."], ["Okay. ", "Why Sprout?"]])
+    chat = FakeChat([OPENING, ["[mock: Sprout]"], ["Okay. ", "Why Sprout?"]])
     session, ws, wire, ready, stt, rt = speaking_session(chat, memory=memory, tuning=replace(FAST, think_mock_s=0.4))
     try:
         ws.send_json({"type": "user_text", "text": "Can we practice for Sprout?"})
@@ -1950,7 +1950,7 @@ def test_a_mock_hands_off_and_the_hold_follows_the_interviewer():
 
 def test_role_segments_are_spoken_in_the_interviewer_voice():
     tts = FakeTts()
-    chat = FakeChat([OPENING, ["[mock]"], ["Walk me through your background."]])
+    chat = FakeChat([OPENING, ["[mock]"]])
     session, ws, wire, ready, stt, rt = speaking_session(chat, tts=tts)
     try:
         ws.send_json({"type": "user_text", "text": "Let's practice."})
@@ -1961,8 +1961,9 @@ def test_role_segments_are_spoken_in_the_interviewer_voice():
 
 
 def test_a_handoff_cut_before_its_switch_line_is_undone():
-    chat = FakeChat([OPENING, ["Sure, let's run the Sprout screen together. [mock]"], ["Walk me through your background."]], hang_before={2})
-    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    chat = FakeChat([OPENING, ["Sure, let's run the Sprout screen together. [mock]"]])
+    tts = FakeTts(hang_once={"Walk me through your background."})  # the question is still being said
+    session, ws, wire, ready, stt, rt = speaking_session(chat, tts=tts)
     try:
         ws.send_json({"type": "user_text", "text": "Can we practice?"})
         wire.until("segment_end", turn=2, seg=2)  # the introduction, in role, is synthesized too
@@ -1977,8 +1978,37 @@ def test_a_handoff_cut_before_its_switch_line_is_undone():
         session.__exit__(None, None, None)
 
 
+@pytest.mark.parametrize("seg, heard, q", [
+    (0, "So you like", None),  # the reaction: question two went out, and they never heard it
+    (1, "So you like data. What draws you to", 2),
+])
+def test_a_planned_question_counts_once_some_of_it_was_heard(seg, heard, q):
+    memory = RecordingMemory()
+    chat = FakeChat([OPENING, ["[mock: Sprout]"], ["So you like data. [move on]"]])
+    session, ws, wire, ready, stt, rt = speaking_session(chat, memory=memory)
+    try:
+        ws.send_json({"type": "user_text", "text": "Can we practice for Sprout?"})
+        play(ws, wire, turn=2)
+        assert memory.appended[-1]["q"] == 1
+        ws.send_json({"type": "user_text", "text": "I studied information management."})
+        wire.until("reply_end", turn=3)
+        for before in range(seg):
+            ws.send_json({"type": "playback", "turn": 3, "seg": before, "event": "start"})
+            ws.send_json({"type": "playback", "turn": 3, "seg": before, "event": "end"})
+        ws.send_json({"type": "playback", "turn": 3, "seg": seg, "event": "start"})
+        ws.send_json({"type": "barge_in", "turn": 3, "seg": seg, "played_ms": 160 if seg == 0 else 100, "onset_ms": 120})
+        wire.quiet(0.1)
+        stt.emit(interim("wait, one more thing"))
+        wire.until("metrics", turn=3, outcome="interrupted")
+        saved = memory.appended[-1]
+        assert (saved["text"], saved.get("q"), saved["interrupted"]) == (heard, q, True)
+        assert rt.registry.get(ready["session_id"]).turns[-1].q == q
+    finally:
+        session.__exit__(None, None, None)
+
+
 def test_a_reconnect_mid_mock_keeps_the_interviewer():
-    chat = FakeChat([OPENING, ["[mock]"], ["Walk me through your background."], ["Okay. ", "Why this role?"]])
+    chat = FakeChat([OPENING, ["[mock]"], ["Okay. ", "Why this role?"]])
     runtime = make_runtime(chat, stt=None)
     with voice_session(runtime) as (ws, wire, ready):
         play(ws, wire, turn=1)
@@ -1992,13 +2022,13 @@ def test_a_reconnect_mid_mock_keeps_the_interviewer():
         metrics, _ = wire.until("metrics")
         assert metrics["mode"] == "mock"
         wire.until("reply_end")
-    assert "running a mock interview" in chat.calls[3][0]["content"]
+    assert "running a mock interview" in chat.calls[2][0]["content"]
 
 
 def test_a_step_out_turn_saves_one_turn_per_speaker():
     memory = RecordingMemory()
     chat = FakeChat([
-        OPENING, ["[mock: Sprout]"], ["Walk me through your background."],
+        OPENING, ["[mock: Sprout]"],
         ["Thanks, that's all I had. [step out]"], ["You kept it short. ", "How did that feel?"],
     ])
     session, ws, wire, ready, stt, rt = speaking_session(chat, memory=memory)
@@ -2020,11 +2050,8 @@ def test_a_step_out_turn_saves_one_turn_per_speaker():
 
 
 def test_a_pickup_cut_before_its_switch_line_leaves_the_mock_paused():
-    chat = FakeChat([
-        OPENING, ["[mock: Sprout]"], ["Walk me through your background."], ["Sure, what's up?"], ["[mock]"],
-        ["So, your background?"],
-    ], hang_before={5})
-    session, ws, wire, ready, stt, rt = speaking_session(chat)
+    chat, tts = FakeChat([OPENING, ["[mock: Sprout]"], ["Sure, what's up?"], ["[mock]"]]), FakeTts()
+    session, ws, wire, ready, stt, rt = speaking_session(chat, tts=tts)
     try:
         ws.send_json({"type": "user_text", "text": "Can we practice for Sprout?"})
         play(ws, wire, turn=2)
@@ -2033,23 +2060,25 @@ def test_a_pickup_cut_before_its_switch_line_leaves_the_mock_paused():
         convo = rt.registry.get(ready["session_id"])
         paused = convo.mock
         assert paused.on is False and paused.resumable is True
+        tts.hang_once.add("Walk me through your background.")  # its question, asked again, is still being said
         ws.send_json({"type": "user_text", "text": "Never mind, let's keep going."})
         picked_up, _ = wire.until("mock", on=True)
         wire.until("segment_end", turn=4, seg=0)  # "Okay, stepping back into role." went out, unheard
-        assert convo.mock.reasks == paused.reasks + 1  # the pickup's question, asked again, won't count as new
+        assert convo.mock.on is True
         ws.send_json({"type": "user_text", "text": "Wait, one more thing first."})
         wire.until("interrupt", turn=4)
         undone, _ = wire.until("mock")
         assert undone == {**picked_up, "on": False}
-        assert convo.mock is paused  # restored as it was, with its count, so it can still be picked back up
+        assert convo.mock is paused  # restored as it was, so it can still be picked back up
     finally:
         session.__exit__(None, None, None)
 
 
 def test_a_handoff_merged_into_their_next_words_is_undone():
-    chat = FakeChat([OPENING, ["[mock]"], ["Walk me through your background."], ["Another time, then."]], hang_before={2})
-    runtime = make_runtime(chat, stt=None)
-    with voice_session(runtime, voice_out=False) as (ws, wire, ready):  # text only: segments count as played at once
+    chat = FakeChat([OPENING, ["[mock]"], ["Another time, then."]])
+    # No audio, so segments count as played at once, and the first question is still on its way.
+    runtime = make_runtime(chat, stt=None, tts=FakeTts(chunks=0, hang_once={"Walk me through your background."}))
+    with voice_session(runtime) as (ws, wire, ready):
         play(ws, wire, turn=1)
         ws.send_json({"type": "user_text", "text": "Can we practice?"})
         wire.until("segment", turn=2, seg=1)  # the introduction: the first question is still coming
@@ -2065,7 +2094,7 @@ def test_a_handoff_merged_into_their_next_words_is_undone():
 
 
 def test_a_crisis_step_out_stands_even_if_its_line_was_never_heard():
-    chat = FakeChat([OPENING, ["[mock: Sprout]"], ["Walk me through your background."], ["I'm here with you."]])
+    chat = FakeChat([OPENING, ["[mock: Sprout]"], ["I'm here with you."]])
     session, ws, wire, ready, stt, rt = speaking_session(chat)
     try:
         ws.send_json({"type": "user_text", "text": "Can we practice for Sprout?"})
@@ -2081,10 +2110,10 @@ def test_a_crisis_step_out_stands_even_if_its_line_was_never_heard():
         assert [m["switch"] for m in after if m["type"] == "metrics" and m["turn"] == 3] == ["step_out:crisis"]
         convo = rt.registry.get(ready["session_id"])
         assert convo.mock.on is False and convo.mock.last_step_out == "crisis"
-        assert len(chat.calls) == 4  # the crisis turn had no model call
-        system = chat.calls[3][0]["content"]  # Wren's prompt, not the interviewer card
+        assert len(chat.calls) == 3  # the crisis turn had no model call
+        system = chat.calls[2][0]["content"]  # Wren's prompt, not the interviewer card
         assert system.startswith("You are Wren") and "running a mock interview" not in system
-        assert chat.calls[3][-1]["content"] == "Honestly I want to end my life.\nSorry, ignore that."  # Wren sees both
+        assert chat.calls[2][-1]["content"] == "Honestly I want to end my life.\nSorry, ignore that."  # Wren sees both
     finally:
         session.__exit__(None, None, None)
 
@@ -2099,7 +2128,7 @@ def shared_client(runtime):
 def test_a_reply_finishing_after_a_post_turn_hand_off_leaves_it_on(finish_by, caplog):
     caplog.set_level(logging.INFO, logger="app.voice.metrics")
     memory = RecordingMemory()
-    chat = FakeChat([OPENING, ["Hi there."], ["[mock: Sprout]"], ["Walk me through your background."]])
+    chat = FakeChat([OPENING, ["Hi there."], ["[mock: Sprout]"]])
     rt = make_runtime(chat, memory=memory, tuning=replace(FAST, playback_grace_s=2.0))
     try:
         with shared_client(rt) as client:
@@ -2132,7 +2161,7 @@ def test_a_reply_finishing_after_a_post_turn_hand_off_leaves_it_on(finish_by, ca
 def test_a_turn_queued_behind_a_post_turn_hand_off_starts_in_the_mock():
     memory = RecordingMemory()
     chat = FakeChat(
-        [OPENING, ["[mock: Sprout]"], ["Walk me through your background."], ["Okay. ", "Why Sprout?"]],
+        [OPENING, ["[mock: Sprout]"], ["Okay. ", "Why Sprout?"]],
         delay_before={1: 0.5},  # POST /turn holds the conversation while the socket's turn comes in
     )
     rt = make_runtime(chat, memory=memory)
@@ -2153,7 +2182,7 @@ def test_a_turn_queued_behind_a_post_turn_hand_off_starts_in_the_mock():
                 post.join(5)
                 segments = play(ws, wire, turn=2)
         assert [s.get("role") for s in segments] == ["interviewer", "interviewer"]
-        assert "running a mock interview" in chat.calls[3][0]["content"]
+        assert "running a mock interview" in chat.calls[2][0]["content"]
         user, answer = memory.appended[-2:]
         assert (user["text"], user.get("mock")) == ("I studied information management.", 1)  # the interviewer's floor
         assert answer["metrics"]["mode"] == "mock" and answer["metrics"]["switch"] is None
@@ -2165,7 +2194,7 @@ def test_a_turn_queued_behind_a_post_turn_hand_off_starts_in_the_mock():
 def test_a_switch_another_turn_has_built_on_stays_after_a_barge_in(caplog):
     caplog.set_level(logging.INFO, logger="app.voice.metrics")
     stt = FakeStt()
-    chat = FakeChat([OPENING, ["[mock: Sprout]"], ["Walk me through your background."], ["Okay. ", "Why Sprout?"]])
+    chat = FakeChat([OPENING, ["[mock: Sprout]"]])
     rt = make_runtime(chat, stt=stt, tuning=replace(FAST, playback_grace_s=2.0))  # the ticker can't end turn 2 first
     try:
         with shared_client(rt) as client:
@@ -2192,11 +2221,12 @@ def test_a_switch_another_turn_has_built_on_stays_after_a_barge_in(caplog):
 def test_a_post_turn_in_flight_keeps_the_switch_when_the_socket_closes(caplog):
     caplog.set_level(logging.INFO, logger="app.voice.metrics")
     memory = RecordingMemory()
-    # 0 opening, 1 the socket's cue, 2 its first question, 3 the in-flight POST /turn's interviewer, 4 the next one
+    # 0 opening, 1 the first cue, 2 Wren after stepping out, 3 the cue that picks the mock back up,
+    # 4 the in-flight POST /turn's interviewer, 5 the next one
     chat = FakeChat(
-        [OPENING, ["[mock: Sprout]"], ["Walk me through your background."], ["Okay. ", "Why Sprout?"],
+        [OPENING, ["[mock: Sprout]"], ["Sure, what's up?"], ["[mock]"], ["Okay. ", "Why Sprout?"],
          ["Got it. ", "What drew you to analytics?"]],
-        delay_before={3: 1.0},
+        delay_before={4: 1.0},
     )
     rt = make_runtime(chat, memory=memory, tuning=replace(FAST, playback_grace_s=5.0))
     answered = {}
@@ -2208,14 +2238,18 @@ def test_a_post_turn_in_flight_keeps_the_switch_when_the_socket_closes(caplog):
                 ready, _ = wire.until("ready")
                 play(ws, wire, turn=1)
                 ws.send_json({"type": "user_text", "text": "Can we practice for Sprout?"})
-                wire.until("reply_end", turn=2)  # the handoff went out, and its switch line hasn't played
+                play(ws, wire, turn=2)
+                ws.send_json({"type": "user_text", "text": "Wren, hold on."})
+                play(ws, wire, turn=3)
+                ws.send_json({"type": "user_text", "text": "Okay, let's keep going."})
+                wire.until("reply_end", turn=4)  # the pickup went out, and its switch line hasn't played
                 body = {"text": "I studied information management.", "session_id": ready["session_id"]}
                 post = threading.Thread(
                     target=lambda: answered.update(text=client.post("/turn", json=body, headers={"origin": ORIGIN}).text)
                 )
                 post.start()
                 deadline = time.monotonic() + 3
-                while len(chat.calls) < 4 and time.monotonic() < deadline:  # POST /turn is waiting on the interviewer
+                while len(chat.calls) < 5 and time.monotonic() < deadline:  # POST /turn is waiting on the interviewer
                     time.sleep(0.01)
             deadline = time.monotonic() + 3
             while not memory.closed and time.monotonic() < deadline:
@@ -2227,7 +2261,7 @@ def test_a_post_turn_in_flight_keeps_the_switch_when_the_socket_closes(caplog):
             assert client.post("/turn", json=body, headers={"origin": ORIGIN}).status_code == 200
         assert rt.registry.get(ready["session_id"]).mock.on is True
         assert ":undone" not in caplog.text
-        assert "running a mock interview" in chat.calls[4][0]["content"]  # the next POST /turn still reaches the interviewer
+        assert "running a mock interview" in chat.calls[5][0]["content"]  # the next POST /turn still reaches the interviewer
     finally:
         app.state.runtime = None
 
@@ -2235,8 +2269,7 @@ def test_a_post_turn_in_flight_keeps_the_switch_when_the_socket_closes(caplog):
 def test_a_reconnect_shown_the_interviewer_keeps_it_when_the_old_socket_closes(caplog):
     caplog.set_level(logging.INFO, logger="app.voice.metrics")
     memory = RecordingMemory()
-    # 0 opening, 1 the old socket's cue, 2 its first question, 3 the new socket's next reply
-    chat = FakeChat([OPENING, ["[mock: Sprout]"], ["Walk me through your background."], ["Okay. ", "Why Sprout?"]])
+    chat = FakeChat([OPENING, ["[mock: Sprout]"]])
     rt = make_runtime(chat, memory=memory, tuning=replace(FAST, playback_grace_s=5.0))
     try:
         with shared_client(rt) as client, ExitStack() as old_socket:
@@ -2264,7 +2297,9 @@ def test_a_reconnect_shown_the_interviewer_keeps_it_when_the_old_socket_closes(c
                 assert not [m for m in seen if m["type"] == "mock"]
         assert rt.registry.get(ready["session_id"]).mock.on is True
         assert ":undone" not in caplog.text
-        assert "running a mock interview" in chat.calls[3][0]["content"]  # the new socket's reply came from the interviewer
+        # The new socket's reply came from the interviewer. They never heard it start, so it starts again.
+        said = [(m.get("role"), m["text"]) for m in seen if m["type"] == "segment"]
+        assert said == [("interviewer", convo.mock.introduction()), ("interviewer", "Walk me through your background.")]
     finally:
         app.state.runtime = None
 

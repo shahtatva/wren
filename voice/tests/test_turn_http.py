@@ -53,7 +53,7 @@ def test_post_turn_continues_a_known_session():
 
 def test_post_turn_hands_off_and_keeps_the_mock_across_requests():
     memory = RecordingMemory()
-    chat = FakeChat([["[mock: Sprout]"], ["Walk me through your background."], ["Okay. ", "Why Sprout?"]])
+    chat = FakeChat([["[mock: Sprout]"], ["Okay. ", "Why Sprout?"]])
     app.state.runtime = make_runtime(chat, memory=memory)
     try:
         with TestClient(app, client=("127.0.0.1", 50000)) as client:
@@ -62,16 +62,17 @@ def test_post_turn_hands_off_and_keeps_the_mock_across_requests():
             client.post("/turn", json={"text": "I studied information management.", "session_id": session_id}, headers={"origin": ORIGIN})
         assert [m["on"] for m in first if m["type"] == "mock"] == [True]
         assert [m.get("role") for m in first if m["type"] == "segment"] == [None, "interviewer", "interviewer"]
-        assert "running a mock interview" in chat.calls[2][0]["content"]
+        assert "running a mock interview" in chat.calls[1][0]["content"]
         assert [(r["speaker"], r.get("as")) for r in memory.appended] == [
             ("user", None), ("wren", None), ("wren", "interviewer"), ("user", None), ("wren", "interviewer")]
         assert memory.appended[3]["mock"] == 1
+        assert [r.get("q") for r in memory.appended] == [None, None, 1, None, None]  # a follow-up isn't a planned question
     finally:
         app.state.runtime = None
 
 
 def test_post_turn_answers_a_crisis_with_the_crisis_line():
-    chat = FakeChat([["[mock: Sprout]"], ["Walk me through your background."]])
+    chat = FakeChat([["[mock: Sprout]"]])
     app.state.runtime = make_runtime(chat)
     try:
         with TestClient(app, client=("127.0.0.1", 50000)) as client:
@@ -85,7 +86,7 @@ def test_post_turn_answers_a_crisis_with_the_crisis_line():
         assert [m["text"] for m in in_role if m["type"] == "segment"] == ["Stepping out.", "It's me again.", CRISIS_LINE]
         assert [m["on"] for m in in_role if m["type"] == "mock"] == [False]
         assert in_role[-1]["metrics"]["switch"] == "step_out:crisis"
-        assert len(chat.calls) == 2  # the handoff and the first question: the crisis turns had no model call
+        assert len(chat.calls) == 1  # Wren's cue: the crisis turns had no model call
     finally:
         app.state.runtime = None
 
@@ -117,23 +118,24 @@ def test_post_turn_tries_a_failed_save_once_more():
         app.state.runtime = None
 
 
-def test_post_turn_keeps_what_was_shown_of_a_handoff_whose_interviewer_cant_answer():
+def test_post_turn_keeps_what_was_shown_of_a_step_out_whose_answer_fails():
     memory = RecordingMemory()
-    chat = FakeChat([["[mock: Sprout]"], [], ["Okay. ", "Why Sprout?"]], fail={1: ConnectionError("every chat model failed")})
+    chat = FakeChat([["[mock: Sprout]"], [], ["Sure."]], fail={1: ConnectionError("every chat model failed")})
     app.state.runtime = make_runtime(chat, memory=memory)
     try:
         with TestClient(app, client=("127.0.0.1", 50000)) as client:
-            first = lines(client.post("/turn", json={"text": "Can we practice for Sprout?"}, headers={"origin": ORIGIN}))
-            body = {"text": "I studied information management.", "session_id": first[0]["session_id"]}
-            client.post("/turn", json=body, headers={"origin": ORIGIN})
-        assert [m["type"] for m in first] == ["session", "mock", "segment", "segment", "error", "end"]
-        switch, introduction = [m["text"] for m in first if m["type"] == "segment"]
-        assert [(r["speaker"], r["text"], r.get("mock"), r.get("as")) for r in memory.appended[:3]] == [
-            ("user", "Can we practice for Sprout?", None, None),
-            ("wren", switch, None, None),
-            ("wren", introduction, 1, "interviewer"),
+            started = lines(client.post("/turn", json={"text": "Can we practice for Sprout?"}, headers={"origin": ORIGIN}))
+            body = {"text": "Wren, hold on.", "session_id": started[0]["session_id"]}
+            failed = lines(client.post("/turn", json=body, headers={"origin": ORIGIN}))
+            client.post("/turn", json={**body, "text": "Are you there?"}, headers={"origin": ORIGIN})
+        assert [m["type"] for m in failed] == ["session", "mock", "segment", "segment", "error", "end"]
+        assert [(r["speaker"], r["text"], r.get("mock"), r.get("as")) for r in memory.appended[3:5]] == [
+            ("user", "Wren, hold on.", 1, None),
+            ("wren", "Stepping out. It's me again.", None, None),
         ]
-        assert introduction in [m["content"] for m in chat.calls[2]]  # the interviewer goes on from what was shown
+        # Wren goes on from what was shown, and the interviewer doesn't come back.
+        assert any("Stepping out. It's me again." in m["content"] for m in chat.calls[2])
+        assert "running a mock interview" not in chat.calls[2][0]["content"]
     finally:
         app.state.runtime = None
 

@@ -2,7 +2,7 @@ import asyncio
 from dataclasses import replace
 from uuid import UUID
 
-from app.conversation import Conversation, ConversationRegistry, HistoryTurn, reply_runs
+from app.conversation import Conversation, ConversationRegistry, HistoryTurn, Run, reply_runs
 from app.mock import Mock, Target
 
 USER = UUID("6f1c2c1e-3d1a-4a52-9a43-0b7f2a1f9e10")
@@ -102,6 +102,9 @@ def test_records_carry_the_mock_and_the_role_only_when_set():
         "id": "s1:t02", "speaker": "wren", "text": "Why Sprout?", "mock": 1, "as": "interviewer",
     }
     assert convo.add("wren", "Stepping out.").record() == {"id": "s1:t03", "speaker": "wren", "text": "Stepping out."}
+    assert convo.add("wren", "Why sales?", mock=1, in_role=True, q=2).record() == {
+        "id": "s1:t04", "speaker": "wren", "text": "Why sales?", "mock": 1, "as": "interviewer", "q": 2,
+    }
 
 
 def test_the_turn_mode_is_mock_only_while_the_interviewer_has_the_floor():
@@ -129,14 +132,16 @@ def test_mock_ids_count_past_the_mock_in_progress_too():
 
 
 def test_reply_runs_join_lines_by_speaker():
-    parts = [("Sure.", None), ("Okay, stepping into role.", None), ("I'm Dana.", 1), ("Why Sprout?", 1)]
-    assert reply_runs(parts) == [("Sure. Okay, stepping into role.", None), ("I'm Dana. Why Sprout?", 1)]
+    parts = [Run("Sure.", None), Run("Okay, stepping into role.", None), Run("I'm Dana.", 1), Run("Why Sprout?", 1, 1)]
+    assert reply_runs(parts) == [Run("Sure. Okay, stepping into role.", None), Run("I'm Dana. Why Sprout?", 1, 1)]
+    # The question a run asked stays with it, whatever follows it.
+    assert reply_runs([Run("Why Sprout?", 1, 2), Run("Take your time.", 1)]) == [Run("Why Sprout? Take your time.", 1, 2)]
 
 
 def test_reply_runs_join_only_neighbors():
-    parts = [("Why Sprout?", 1), ("Stepping out.", None), ("Back.", 1)]
-    assert reply_runs(parts) == [("Why Sprout?", 1), ("Stepping out.", None), ("Back.", 1)]
-    assert reply_runs(iter([("One.", None), ("Two.", None)])) == [("One. Two.", None)]
+    parts = [Run("Why Sprout?", 1, 2), Run("Stepping out.", None), Run("Back.", 1)]
+    assert reply_runs(parts) == parts
+    assert reply_runs(iter([Run("One.", None), Run("Two.", None)])) == [Run("One. Two.", None)]
     assert reply_runs([]) == []
 
 

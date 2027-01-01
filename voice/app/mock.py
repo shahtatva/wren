@@ -4,8 +4,12 @@ No I/O and no model calls, so voice, POST /turn and tests all lean on the same r
 
 Cues. The model starts and ends a mock by writing a bracketed cue, which is never spoken. In a
 check-in, Wren's whole reply is [mock: Sprout Social], or [mock] when no company was named. The
-interviewer ends its part with [step out]. CueFilter finds a cue in the streaming reply, holds back
-any text that might still turn into one, and drops everything after it.
+interviewer ends its part with [step out], and writes [move on] when an answer needs no follow-up.
+CueFilter finds a cue in the streaming reply, holds back any text that might still turn into one, and
+drops everything after it.
+
+Questions. A mock asks its planned questions word for word, in order, then CLOSER (Mock.line). Where it
+is comes only from its saved lines (place_in), so a reply that was cut off leaves nothing to undo.
 
 Stepping out. step_out_reason() reads what the user just said and says why Wren should take over
 from the interviewer, or None to keep the interview going. The first match wins, in this order:
@@ -21,18 +25,20 @@ import zlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, time
-from typing import Literal
+from typing import Literal, NamedTuple, Protocol
 
-from app.memory.types import PipelineEntry
+from app.memory.types import PipelineEntry, Question
+from app.questions import asks, sentences, standard_questions
 
 # Each sentence is its own segment, and the first is the switch line.
 STEP_IN = ("Okay, stepping into role.",)
 STEP_BACK_IN = ("Okay, stepping back into role.",)
 STEP_OUT = ("Stepping out.", "It's me again.")
-# The interviewer's last question, scripted in role after its short reaction: the model kept skipping it.
-# CLOSER_LEAD stands in for the reaction if that model call fails twice.
-CLOSER = "What questions do you have for me?"
-CLOSER_LEAD = "Thanks."
+CLOSER = "What questions do you have for me?"  # the interviewer's last question, after the planned ones
+# Before a planned question, these stand in for the interviewer's own sentence when the model gives none: after an
+# answer, and when they asked to hear the question again.
+NEXT_LEAD = "Thanks."
+AGAIN_LEAD = "Sure."
 # First names only, none over six letters, so they fit the page's speaker column.
 INTERVIEWER_NAMES = ("Dana", "Priya", "Marcus", "Elena", "Jordan", "Nadia", "Theo", "Grace", "Omar", "Lena")
 
@@ -41,12 +47,14 @@ StepOutReason = Literal["crisis", "ai", "stop", "pause"]
 
 @dataclass(frozen=True)
 class Target:
-    """What the mock practices for. Whatever isn't known stays None."""
+    """What the mock practices for. Whatever isn't known stays None, and questions stays empty."""
 
     company: str | None = None
     role: str | None = None
     stage: str | None = None
     notes: str | None = None
+    summary: str | None = None  # what the job is, in the planner's two sentences
+    questions: tuple[Question, ...] = ()  # planned for this job
 
 
 @dataclass(frozen=True)
@@ -60,7 +68,20 @@ class Mock:
     on: bool = True  # the interviewer has the floor
     resumable: bool = False  # Wren stepped out for a reason that lets the interview pick back up
     last_step_out: str | None = None  # why it last stepped out, until it picks back up
-    reasks: int = 0  # pickups: each asked its question again in role, which isn't a new question
+
+    @property
+    def questions(self) -> tuple[Question, ...]:
+        """The planned questions: the job's own, or the standard ones for its stage."""
+        return self.target.questions or standard_questions(self.target.stage)
+
+    @property
+    def closer(self) -> int:
+        """The closer's number, one past the last planned question."""
+        return len(self.questions) + 1
+
+    def line(self, n: int) -> str:
+        """Planned question n, counting from 1, or the closer after the last one."""
+        return CLOSER if n == self.closer else self.questions[n - 1].text
 
     def who(self) -> str:
         company = self.target.company
@@ -74,20 +95,67 @@ class Mock:
         return f"I'm {self.name}, and I'll be your {self.title} today."
 
 
+class Line(Protocol):
+    """A saved line of the mock (conversation.HistoryTurn)."""
+
+    speaker: Literal["user", "wren"]
+    text: str
+    interrupted: bool
+    in_role: bool
+    q: int | None
+
+
+class Place(NamedTuple):
+    """Where a mock is, from its saved lines."""
+
+    question: int  # the last planned question they've heard, counting from 1. 0 before the first
+    since: tuple[Line, ...]  # what the interviewer has said after it
+    introduced: bool  # they've heard the interviewer say something
+
+    def asking(self, mock: Mock) -> tuple[str, int | None]:
+        """The question they're on, and its number when it's a planned one. That's the last planned one, unless the
+        interviewer has spoken since: then it's the follow-up it asked, if they heard all of it, or else the next
+        planned one, never past the closer."""
+        if not self.since:
+            return mock.line(self.question), self.question
+        last = self.since[-1]
+        said = [] if last.interrupted else sentences(last.text)
+        if said and asks(said[-1]):
+            return said[-1], None
+        n = min(self.question + 1, mock.closer)
+        return mock.line(n), n
+
+
+def place_in(mock: Mock, lines: Sequence[Line]) -> Place:
+    """Where the mock is, from its saved lines. Before the closer, an answer to something they asked back isn't the
+    interviewer moving on: cut off before it got to the question again, it leaves them on that question, with its
+    follow-up still to come. After the closer every line counts, since answering them is all that's left."""
+    question, since, asked_back = 0, [], False
+    for line in lines:
+        if not line.in_role:
+            asked_back = asks_back(line.text)
+        elif line.q is not None:
+            question, since = line.q, []
+        elif question == mock.closer or not asked_back:
+            since.append(line)
+    return Place(question, tuple(since) if question else (), any(line.in_role for line in lines))
+
+
 @dataclass(frozen=True)
 class Cue:
-    kind: Literal["mock", "step_out"]
+    kind: Literal["mock", "step_out", "move_on"]
     company: str | None = None  # only a [mock: company] cue has one
 
 
-_CUE = re.compile(r"\[\s*(mock|step\s+out)\s*(?::\s*([^\]]*?))?\s*\]", re.IGNORECASE)
+_CUE = re.compile(r"\[\s*(mock|step\s+out|move\s+on)\s*(?::\s*([^\]]*?))?\s*\]", re.IGNORECASE)
 _MAX_CUE = 60  # characters, brackets included. A longer bracket is something else.
 
 
 def _cue_of(match: re.Match[str]) -> Cue:
-    if match.group(1).lower() == "mock":
+    kind = match.group(1).lower()
+    if kind == "mock":
         return Cue("mock", match.group(2) or None)
-    return Cue("step_out")
+    return Cue("step_out" if kind.startswith("step") else "move_on")
 
 
 class CueFilter:
@@ -195,6 +263,24 @@ def interviewer_name(session_id: str, mock_id: int, avoid: str | None = None) ->
 
 _SHORT = 8  # words. Loose phrases count only in a message this short.
 _APOSTROPHES = str.maketrans("\u2018\u2019", "''")
+
+_ASKS_BACK_WORDS = 12  # a longer message that ends on a question is an answer with one in it
+# Asking for the question again. In a sales answer, "repeat business" and "they'd come again" aren't it.
+_ASKS_BACK = re.compile(
+    r"\brepeat(?:ing)?\b(?!\s+(?:business|buyers?|clients?|customers?|guests?|orders?|purchases?|sales?|visits?|visitors?)\b)"
+    r"|\brephrase\b|\bsay\s+that\s+again\b|^\W*(?:(?:sorry|wait|um|uh|okay|ok)\W+)*come\s+again\b|\bpardon\b"
+    r"|\bdidn't\s+catch\s+that\b|\bwhat\s+was\s+the\s+question\b",
+    re.IGNORECASE,
+)
+
+
+def asks_back(text: str) -> bool:
+    """Whether they asked the interviewer something, or to hear the question again, instead of answering: a short
+    message that ends on a question mark or has one of the phrases above in it."""
+    text = text.translate(_APOSTROPHES).strip()
+    if len(text.split()) > _ASKS_BACK_WORDS:
+        return False
+    return text.endswith("?") or _ASKS_BACK.search(text) is not None
 
 # What D02's overdose and pill phrasings can name: "my pills", "my mom's pills", "Tylenol", "on purpose".
 _DRUGS = (

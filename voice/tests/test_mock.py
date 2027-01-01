@@ -2,8 +2,9 @@ from datetime import date, time
 
 import pytest
 
-from app.memory.types import PipelineEntry
+from app.memory.types import PipelineEntry, Question
 from app.mock import (
+    CLOSER,
     INTERVIEWER_NAMES,
     STEP_BACK_IN,
     STEP_IN,
@@ -12,6 +13,7 @@ from app.mock import (
     CueFilter,
     Mock,
     Target,
+    asks_back,
     interviewer_name,
     interviewer_title,
     is_crisis,
@@ -20,6 +22,7 @@ from app.mock import (
     same_company,
     step_out_reason,
 )
+from app.questions import standard_questions
 
 SPROUT = PipelineEntry("Sprout Social", "BDR", "recruiter screen", date(2026, 10, 16), time(11, 0), None)
 TESS = PipelineEntry("Tessellate", None, "panel", date(2026, 10, 20), None, "four interviewers")
@@ -39,6 +42,7 @@ def test_a_mock_cue_ends_the_reply_and_names_the_company():
     ("[mock]", Cue("mock")), ("[ Mock : sprout ]", Cue("mock", "sprout")),
     ("[step out]", Cue("step_out")), ("[Step Out]", Cue("step_out")),
     ("[mock: ]", Cue("mock")), ("[ STEP   OUT ]", Cue("step_out")), ("[step out: done]", Cue("step_out")),
+    ("[move on]", Cue("move_on")), ("[Move  On]", Cue("move_on")),
 ])
 def test_cues_read_whatever_the_spacing_or_case(raw, cue):
     cues = CueFilter()
@@ -141,6 +145,38 @@ def test_the_introduction_says_who_and_where():
 ])
 def test_who_is_the_title_and_where(title, company, who):
     assert Mock(1, "Dana", title, Target(company)).who() == who
+
+
+def test_a_mock_asks_its_targets_questions_then_the_closer():
+    planned = (Question("Why Sprout?", "A reason."), Question("Why now?", "A reason."))
+    mock = Mock(1, "Dana", "recruiter", Target("Sprout Social", questions=planned))
+    assert [mock.line(n) for n in (1, 2, 3)] == ["Why Sprout?", "Why now?", CLOSER]
+
+
+@pytest.mark.parametrize("stage", ["hiring manager", "final round", None])
+def test_a_mock_with_no_plan_asks_the_standard_questions_for_its_stage(stage):
+    assert Mock(1, "Dana", "interviewer", Target(stage=stage)).questions == standard_questions(stage)
+
+
+@pytest.mark.parametrize("text", [
+    "Do you mean at work?", "Sorry, can you repeat that?", "Repeat the question, please.", "Could you rephrase it.",
+    "Sorry, say that again.", "Come again.", "Sorry, come again.", "Pardon.", "I didn\u2019t catch that.",
+    "Wait, what was the question.",
+])
+def test_asking_something_back_is_caught(text):
+    assert asks_back(text)
+
+
+@pytest.mark.parametrize("text", [
+    "I ran a store.",
+    "Most of my quota came from repeat business.",  # a sales answer, not a request
+    "I kept the repeat customers happy.",
+    "They'd come again every week.",
+    "I led the donor project, and we cut churn by fifteen percent, which I loved, you know?",  # past 12 words
+    "",
+])
+def test_an_answer_is_not_asking_back(text):
+    assert not asks_back(text)
 
 
 def test_interviewer_names_are_invented_and_stable():
