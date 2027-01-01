@@ -24,7 +24,7 @@ from app.conversation import Background, Conversation, HistoryTurn, Retrieved
 from app.memory import store
 from app.memory.embed import embed_texts
 from app.memory.retrieve import retrieve as run_retrieval
-from app.memory.types import InterviewFields, KnownInterview, KnownMemory, Knows, Profile, Used
+from app.memory.types import InterviewFields, Job, JobFields, KnownInterview, KnownMemory, Knows, Plan, Practice, Profile, Used
 from app.mock import upcoming
 from app.voice.tuning import Tuning
 
@@ -74,6 +74,16 @@ class Memory(Protocol):
 
     async def edit_profile(self, user_id: UUID, changes: dict[str, object]) -> Profile: ...
 
+    # The Practice page. None or False: the user has no such job.
+    async def practice(self, user_id: UUID, now: datetime) -> Practice: ...
+
+    async def load_job(self, user_id: UUID, job_id: UUID) -> Job | None: ...
+
+    # With job_id, that job is rewritten whole, its plan included.
+    async def save_job(self, user_id: UUID, fields: JobFields, plan: Plan | None, job_id: UUID | None = None) -> Job | None: ...
+
+    async def delete_job(self, user_id: UUID, job_id: UUID) -> bool: ...
+
 
 class NoMemory:
     def __init__(self, reason: str):
@@ -99,7 +109,7 @@ class NoMemory:
     async def save_session(self, session_id, user_id, mode, tz, turns, now):
         raise MemoryOff(self.status)
 
-    # With memory off there's nothing to show or change, so the page's calls refuse.
+    # With memory off there's nothing to show or change, so the pages' calls refuse.
     async def knows(self, user_id):
         raise MemoryOff(self.status)
 
@@ -116,6 +126,18 @@ class NoMemory:
         raise MemoryOff(self.status)
 
     async def edit_profile(self, user_id, changes):
+        raise MemoryOff(self.status)
+
+    async def practice(self, user_id, now):
+        raise MemoryOff(self.status)
+
+    async def load_job(self, user_id, job_id):
+        raise MemoryOff(self.status)
+
+    async def save_job(self, user_id, fields, plan, job_id=None):
+        raise MemoryOff(self.status)
+
+    async def delete_job(self, user_id, job_id):
         raise MemoryOff(self.status)
 
 
@@ -170,6 +192,14 @@ def load_background(conn, user_id: UUID, tz: str, now: datetime, started: dateti
         jobs=tuple(store.list_jobs(conn, user_id, descriptions=False)),
         interviews=upcoming(rows, today),
     )
+
+
+def load_practice(conn, user_id: UUID, now: datetime) -> Practice:
+    """What the Practice page lists, inside as_user(). Today is today where they are."""
+    profile = store.load_profile(conn, user_id)
+    today = now.astimezone(ZoneInfo(profile.timezone if profile else "UTC")).date()
+    rows = store.pipeline_between(conn, user_id, today, None, undated=True)
+    return Practice(tuple(store.list_jobs(conn, user_id)), upcoming(rows, today))
 
 
 class PostgresMemory:
@@ -332,6 +362,18 @@ class PostgresMemory:
 
     async def edit_profile(self, user_id, changes):
         return await self._as_user(user_id, lambda conn: store.update_profile(conn, user_id, changes))
+
+    async def practice(self, user_id, now):
+        return await self._as_user(user_id, lambda conn: load_practice(conn, user_id, now))
+
+    async def load_job(self, user_id, job_id):
+        return await self._as_user(user_id, lambda conn: store.load_job(conn, user_id, job_id))
+
+    async def save_job(self, user_id, fields, plan, job_id=None):
+        return await self._as_user(user_id, lambda conn: store.save_job(conn, user_id, fields, plan, job_id=job_id))
+
+    async def delete_job(self, user_id, job_id):
+        return await self._as_user(user_id, lambda conn: store.delete_job(conn, user_id, job_id))
 
 
 class MemoryProvider:

@@ -18,6 +18,7 @@ from app.config import Settings, VoiceSettings, describe_database, load_settings
 from app.conversation import ConversationRegistry
 from app.memory.live import Memory, MemoryProvider
 from app.memory.session_end import ExtractionJob
+from app.plan import Planner, make_planner
 from app.turn import Chat
 from app.voice.metrics import TurnLog
 from app.voice.stt import Stt, connect_nova
@@ -48,6 +49,7 @@ class Runtime:
     turn_log: TurnLog | None = None
     auth: SupabaseAuth | None = None  # None: no sign-in, only the loopback dev identity
     extraction: ExtractionJob | None = None  # None: sessions aren't extracted when they end (tests)
+    planner: Planner | None = None  # plans a saved job's questions. None: it's saved without a plan (tests)
 
 
 def extraction_for(settings: Settings, tuning: Tuning) -> ExtractionJob | None:
@@ -78,6 +80,7 @@ def build_runtime() -> Runtime:
         turn_log=TurnLog(LOG_DIR / "turns.jsonl"),
         auth=SupabaseAuth(settings.supabase_url, settings.supabase_secret_key),
         extraction=extraction_for(settings, tuning),
+        planner=make_planner(settings),
     )
 
 

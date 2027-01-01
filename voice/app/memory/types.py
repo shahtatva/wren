@@ -112,6 +112,14 @@ class Job:
 
 
 @dataclass(frozen=True)
+class Practice:
+    """What the Practice page lists: the saved jobs, newest first, and every interview still ahead, soonest first."""
+
+    jobs: tuple[Job, ...]
+    interviews: tuple[PipelineEntry, ...]
+
+
+@dataclass(frozen=True)
 class FeedbackNote:
     """A current feedback memory, for the opener. at is when its session started, or when the memory
     was saved if that session is gone."""

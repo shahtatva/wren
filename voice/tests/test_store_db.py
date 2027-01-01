@@ -19,7 +19,7 @@ import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
-from app.memory.live import PostgresMemory, load_background
+from app.memory.live import PostgresMemory, load_background, load_practice
 from app.memory.store import (
     age_confirmed,
     append_turns,
@@ -373,6 +373,26 @@ def test_the_session_loads_saved_jobs_and_every_upcoming_interview(db):
     assert [e.company for e in background.interviews] == ["Sprout Social", "In A Month", "Undated"]
     assert [e.company for e in background.pipeline] == ["Sprout Social", "Over"]  # Wren's prompt keeps its seven days
     assert [e.company for e in background.recent] == ["Passed"]
+
+
+def test_the_practice_page_lists_jobs_whole_and_interviews_from_today_where_they_are(db):
+    conn, a, b = db
+    conn.execute(
+        "insert into public.profiles (user_id, display_name, summary, target_roles, timezone) "
+        "values (%s, 'Maya', '', '{BDR}', 'America/New_York')", (a,),
+    )
+    insert = "insert into public.pipeline (user_id, company, stage, next_date) values (%s, %s, %s, %s)"
+    for user, company, stage, when in (
+        (a, "Undated", "applied", None), (a, "Later", "panel", date(2026, 11, 15)), (a, "Over", "rejected", date(2026, 10, 20)),
+        (a, "Today", "recruiter screen", date(2026, 10, 16)), (a, "Yesterday", "recruiter screen", date(2026, 10, 15)),
+        (b, "B's", "panel", date(2026, 10, 20)),
+    ):
+        conn.execute(insert, (user, company, stage, when))
+    with as_user(conn, a):
+        job = save_job(conn, a, CALLS, CALLS_PLAN)
+        practice = load_practice(conn, a, datetime(2026, 10, 17, 2, 0, tzinfo=UTC))  # still October 16 in New York
+    assert practice.jobs == (job,) and [e.company for e in practice.interviews] == ["Today", "Later", "Undated"]
+    assert all(entry.id for entry in practice.interviews)
 
 
 def test_live_search_matches_owner_search(db):
