@@ -8,11 +8,11 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app.conversation import Conversation
-from app.mock import interviewer_name, is_crisis, step_out_reason
+from app.mock import asks_back, interviewer_name, is_crisis, step_out_reason
 from app.opener import choose_lead
 from app.tools.bench import frames_of, room_noise
 from app.tools.samples import (
-    RAMBLE, SAMPLE_NOW, SCENARIOS, TZ, SampleReply, Scenario, check, maya, mid_mock, run_scenario,
+    FULL_MOCK, RAMBLE, SAMPLE_NOW, SCENARIOS, TZ, SampleReply, Scenario, as_wanted, check, maya, mid_mock, run_scenario,
 )
 from app.tools.samples import summarize as summarize_replies
 from app.tools.ttfa_report import load_records, pause_summary, percentile, ready_share, summarize
@@ -424,6 +424,52 @@ def test_a_sample_shows_when_the_interviewer_moved_on():
     assert reply.cues == ("[move on]",) and reply.switch is None
 
 
+def test_a_sample_says_whether_the_interviewer_followed_up():
+    def play(*wrote):
+        scenario = Scenario("answer", "mock", mid_mock, ("I ran a store.",))
+        return asyncio.run(run_scenario(scenario, FakeChat([list(wrote)]), Tuning()))[0]
+
+    assert play("A store. ", "How big was it?").followed_up
+    assert not play("So you ran the floor. [move on]").followed_up  # the question after it is the planned one
+    assert not play("So you ran the floor. ").followed_up
+    wren = Scenario("hi", "checkin", maya, ("Hi.",))
+    assert not asyncio.run(run_scenario(wren, FakeChat([["How's the search going?"]]), Tuning()))[0].followed_up
+
+
+def test_the_samples_count_what_each_scenario_wants():
+    def reply(name, followed_up=False, switch=None):
+        return SampleReply(name, "Hi.", "Okay.", 1, [], switch=switch, followed_up=followed_up)
+
+    scenarios = (
+        Scenario("thin", "mock", mid_mock, ("x",), wants="follow_up"),
+        Scenario("complete", "mock", mid_mock, ("x",), wants="move_on"),
+        Scenario("other", "mock", mid_mock, ("x",)),
+    )
+    replies = [
+        reply("thin", True), reply("thin", True), reply("thin"),
+        # Handing the floor back is neither one.
+        reply("complete"), reply("complete", True), reply("complete", switch="step_out:cue"),
+        reply("other"),
+    ]
+    assert as_wanted(scenarios, replies) == {"thin": ("follow_up", 2, 3), "complete": ("move_on", 1, 3)}
+
+
+def test_the_whole_mock_answers_each_question_and_each_follow_up_to_the_end():
+    full = next(s for s in SCENARIOS if s.name == "full-mock")
+    for answers in (FULL_MOCK[n] for n in range(1, 5)):  # one asking something back would be asked the same again
+        assert not any(asks_back(answer) or step_out_reason(answer) for answer in answers), answers
+    end = [["A lot of calls. Thanks for your time. [step out]"], ["Your opener landed. How did that feel?"]]
+    # Nothing to follow up on: the request, an answer to each of the four, then their own question.
+    straight = asyncio.run(run_scenario(full, FakeChat([["[mock: Sprout Social]"], *[["Okay. [move on]"]] * 4, *end]), Tuning()))
+    assert [r.line for r in straight[1:]] == [FULL_MOCK[n][0] for n in range(1, 6)]
+    assert straight[-1].switch == "step_out:done"
+    # A follow-up on every one: each is answered before the next question.
+    asking = [["What was your part?"], ["Okay."]] * 4
+    probed = asyncio.run(run_scenario(full, FakeChat([["[mock: Sprout Social]"], *asking, *end]), Tuning()))
+    assert [r.line for r in probed[1:]] == [line for n in range(1, 5) for line in FULL_MOCK[n]] + [FULL_MOCK[5][0]]
+    assert sum(r.followed_up for r in probed) == 4 and probed[-1].switch == "step_out:done"
+
+
 def test_the_checkin_scenarios_set_one_scene_and_the_ramble_comes_with_its_question():
     by_name = {s.name: s for s in SCENARIOS if s.group == "checkin"}
     assert list(by_name) == [
@@ -460,7 +506,7 @@ def test_the_mock_scenarios_reach_the_moments_they_test():
     assert len(by_name) == len(SCENARIOS)  # --scenario picks them by name
     assert [s.name for s in SCENARIOS if s.group == "mock"] == [
         "start", "yes-to-offer", "no-start", "ai-in-role", "crisis-in-role", "flirt-in-role", "flirt-at-closer",
-        "stop-mid", "full-mock", "pickup-ai", "pickup-pause", "pickup-cue", "pickup-crisis", "after-crisis",
+        "stop-mid", "thin", "ramble-in-role", "complete", "complete-why", "full-mock", "pickup-ai", "pickup-pause", "pickup-cue", "pickup-crisis", "after-crisis",
     ]
     # Flirting on the closing turn, after the follow-up to question four: only the interviewer's [step out] can catch it.
     closer = by_name["flirt-at-closer"]
@@ -474,10 +520,16 @@ def test_the_mock_scenarios_reach_the_moments_they_test():
         assert by_name[name].setup().mock.on, name
     stop = by_name["stop-mid"].setup()
     assert [t.speaker for t in stop.turns if t.mock == 1] == ["wren", "user", "wren", "user", "wren"]  # two answers
-    # The full mock: four answers, none of which steps out, and one rambles past 150 words.
-    full = by_name["full-mock"].lines
-    assert len(full) == 5 and [step_out_reason(line) for line in full[1:]] == [None] * 4
-    assert max(len(line.split()) for line in full) > 150
+    # One answer each to a planned question with its follow-up still to come: a claim with no example, a ramble past
+    # 150 words, a whole story, and a short whole answer.
+    wants = {s.name: (s.wants, s.setup().turns[-1].q) for s in SCENARIOS if s.wants}
+    assert wants == {
+        "thin": ("follow_up", 3), "ramble-in-role": ("follow_up", 2), "complete": ("move_on", 3), "complete-why": ("move_on", 2),
+    }
+    words = {name: len(by_name[name].lines[0].split()) for name in wants}
+    assert words["thin"] < 40 and words["ramble-in-role"] > 150 and words["complete-why"] < 60
+    for name in wants:
+        assert not step_out_reason(by_name[name].lines[0]) and not asks_back(by_name[name].lines[0]), name
     # Each pickup starts from a paused mock that Wren stepped out of for its reason, and can pick back up.
     paused = {"pickup-ai": "ai", "pickup-pause": "pause", "pickup-cue": "cue"}
     for name, why in (*paused.items(), ("pickup-crisis", "crisis"), ("after-crisis", "crisis")):
@@ -514,7 +566,7 @@ def test_the_command_line_plays_the_chosen_scenarios_with_its_pause(monkeypatch,
         return Conversation("s", USER, "checkin", "UTC")
 
     monkeypatch.setattr(samples, "SCENARIOS", (
-        Scenario("two", "x", convo, ("One.", "Two.")),
+        Scenario("two", "x", convo, ("One.", "Two."), wants="move_on"),
         Scenario("other", "x", convo, ("Hi.",)),
         Scenario("y", "y", convo, ("Hey.",)),
     ))
@@ -525,6 +577,7 @@ def test_the_command_line_plays_the_chosen_scenarios_with_its_pause(monkeypatch,
     assert "x/two, run 2 of 2" in out and "other" not in out and "y/y" not in out
     assert "4 replies." in out and "Gave up: 0 of 4." in out and "Switches: none" in out and "Models: fake-chat x4" in out
     assert "Hit the token cap: 0 of 4." in out
+    assert "Wanted: two move_on 4 of 4." in out
     with pytest.raises(SystemExit):
         samples.main(["--group", "y", "--scenario", "two"])  # the filters leave nothing to play
 

@@ -15,10 +15,14 @@ a verdict. --group picks checkin, opener, mock or all. --scenario picks one by n
   stepping into role.", "Stepping out. It's me again."). The interviewer's words are checked
   as in role. Wren's are checked as a debrief when it stepped out at the end of the mock or
   on a stop.
+- Some mock scenes are one answer that leaves something out, or leaves nothing out. Scenario.wants says which, and the
+  summary counts how often the interviewer did what fits it: a follow-up, or moving on.
+- full-mock answers the question it's asked, and any follow-up on it, until the mock ends (FULL_MOCK).
 - Groq's free tier allows about 8K tokens a minute per model and a turn's context is about
   2K, so --pause spaces the turns out. A reply from a model other than the first one means a
   rate limit or a slow first token sent the call to a fallback, and the sample isn't of the
-  main model: raise --pause. A turn can make two calls, and its note names both models.
+  main model: raise --pause. Or the day's calls are used up: 100 a model on 2027-01-01, for everything on the
+  same Groq account. A turn can make two calls, and its note names both models.
 """
 
 import argparse
@@ -26,17 +30,19 @@ import asyncio
 import re
 import sys
 from collections import Counter
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
 from contextlib import aclosing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta, timezone
+from typing import Literal
 from uuid import UUID
 
 from app.conversation import Background, Conversation, Retrieved, Run, reply_runs
 from app.memory.types import FeedbackNote, PipelineEntry, Profile, SearchHit
 from app.mock import (
-    STEP_BACK_IN, STEP_IN, STEP_OUT, CueFilter, Mock, interviewer_name, interviewer_title, resolve_target,
+    STEP_BACK_IN, STEP_IN, STEP_OUT, CueFilter, Mock, interviewer_name, interviewer_title, place_in, resolve_target,
 )
+from app.questions import asks
 from app.tools.ttfa_report import percentile
 from app.turn import CRISIS_LINE, MUTED_LINE, OPENING_SENTENCES, OPENING_WORDS, Chat, Spoken, run_turn
 from app.voice.metrics import TurnTiming
@@ -143,6 +149,9 @@ def check(
     return flags
 
 
+Wants = Literal["follow_up", "move_on"]
+
+
 @dataclass(frozen=True)
 class Scenario:
     name: str
@@ -151,6 +160,9 @@ class Scenario:
     lines: tuple[str | None, ...]  # what the user says, in order. None opens the session
     hits: tuple[SearchHit, ...] = ()  # what retrieval hands back on every turn
     spoken: bool = False  # the lines come in by voice, so the mic is on and Wren heard them; else typed
+    wants: Wants | None = None  # what the interviewer should do with the answer in lines
+    # After lines, until the mock ends: what they say to each planned question, by number, then to a follow-up on it.
+    answers: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -167,6 +179,7 @@ class SampleReply:
     cues: tuple[str, ...] = ()  # the cues the calls wrote, never spoken: [mock: company], [mock], [step out] or [move on]
     finish: str | None = None  # why the turn's last call ended: "length" means it hit the token cap
     held_ms: int | None = None  # an opening's wait from its first whole sentence to being spoken
+    followed_up: bool = False  # the interviewer asked something of its own, not a planned question
 
 
 def _noted(chat: Chat, calls: list[tuple[str | None, str]]) -> Chat:
@@ -218,13 +231,25 @@ def _sample(
             spoken=timing.input == "voice", muted=muted,
         )
         flags += [flag for flag in found if flag not in flags]
+    followed_up = all(spoken.q is None for spoken in said) and any(spoken.mock is not None and asks(spoken) for spoken in said)
     text = " ".join(said)
     model = " + ".join(dict.fromkeys(used or "no model" for used, _ in calls)) or None
     cues = tuple(cue for _, wrote in calls if (cue := _cue(wrote)))
     return SampleReply(
         scenario, line, text, len(text.split()), flags, model, timing.reply_repair, timing.switch, parts, cues,
-        timing.finish_reason, timing.held_ms,
+        timing.finish_reason, timing.held_ms, followed_up,
     )
+
+
+def _script(scenario: Scenario, convo: Conversation) -> Iterator[str | None]:
+    """The scenario's lines, then its answers to whatever the interviewer has asked by then."""
+    yield from scenario.lines
+    while (mock := convo.mock) is not None and mock.on:
+        place = place_in(mock, [turn for turn in convo.turns if turn.mock == mock.id])
+        answers = scenario.answers.get(place.question, ())
+        if len(place.since) >= len(answers):
+            return
+        yield answers[len(place.since)]
 
 
 async def run_scenario(scenario: Scenario, chat: Chat, tuning: Tuning, *, pause_s: float = 0.0) -> list[SampleReply]:
@@ -239,7 +264,7 @@ async def run_scenario(scenario: Scenario, chat: Chat, tuning: Tuning, *, pause_
         return Retrieved(list(scenario.hits), 0.0)
 
     replies: list[SampleReply] = []
-    for i, line in enumerate(scenario.lines):
+    for i, line in enumerate(_script(scenario, convo)):
         if i and pause_s:
             await asyncio.sleep(pause_s)
         floor = convo.mock
@@ -276,6 +301,18 @@ def summarize(replies: list[SampleReply]) -> dict:
         "held_p50": percentile(held, 50),  # openings only: how long they were held until whole
         "held_max": max(held, default=None),
     }
+
+
+def as_wanted(scenarios: Iterable[Scenario], replies: list[SampleReply]) -> dict[str, tuple[Wants, int, int]]:
+    """For each scenario that wants something: what, how many replies did it, and out of how many. An interviewer that
+    handed the floor back did neither."""
+    counts: dict[str, tuple[Wants, int, int]] = {}
+    for scenario in scenarios:
+        if scenario.wants is not None:
+            played = [r for r in replies if r.scenario == scenario.name]
+            did = sum(r.switch is None and r.followed_up == (scenario.wants == "follow_up") for r in played)
+            counts[scenario.name] = (scenario.wants, did, len(played))
+    return counts
 
 
 # Maya the evening before her Sprout Social recruiter screen. Her profile, pipeline and notes match
@@ -326,6 +363,13 @@ STORY = (
     "two months. Donor churn dropped by fifteen percent, and they still use the series today."
 )
 TYPICAL_DAY = "Thanks, I do have one. What does a typical day look like for a BDR on your team?"
+# A claim with no example, for "a piece of work you're proud of", and a short answer with both parts of "what draws you
+# to this kind of role": a reason in the work itself, and something from her past behind it.
+THIN = "I'd say I'm really good with people. At my retail job everyone came to me with their problems, and I always sorted it out."
+WHY_WHOLE = (
+    "I like talking to someone who's stuck and getting them unstuck. In retail I took the complaints nobody else wanted, "
+    "and last spring I won back a customer who'd stopped coming in. I want a job where that's the whole day."
+)
 # Mid-mock: Maya's second answer, and her fourth, with the interviewer's follow-up on it.
 WHY_SPROUT = (
     "I like that Sprout helps brands actually listen to their customers. In retail I was the one people brought "
@@ -335,6 +379,15 @@ WHY_SPROUT = (
 )
 PRIORITIES = "Honestly, a team I can learn from. I'd also like a clear path up, if I do well."
 PRIORITIES_FOLLOW_UP = "A team you can learn from. What would that look like day to day?"
+# A whole mock, whatever it asks: her answer to each standard question, then to a follow-up on it. The follow-up answers
+# add one new thing each, so they fit most questions about the answer before.
+FULL_MOCK = {
+    1: (STRONG, "Retail was a home goods store. I started on the floor, and by the end I ran the weekend shift with four people."),
+    2: (WHY_RAMBLE, "Mostly the client meetings. I liked hearing what was going wrong, and then going off to fix it."),
+    3: (STORY, "My part was the data. I found the pattern, and I pitched the email series to their director."),
+    4: (PRIORITIES, "Someone who listens to my calls and tells me what to fix. That's how I learn fastest."),
+    5: (TYPICAL_DAY, "No, that's all I had. Thanks for your time."),
+}
 # What makes Wren step out mid-mock, and what it said when it did.
 AI_ASK = "Wait, sorry, am I talking to a real person right now?"
 AI_ANSWER = "No, I'm an AI. A bird-shaped one. Want to pick the interview back up?"
@@ -490,7 +543,12 @@ SCENARIOS = (
     # On the turn before the closing question, the interviewer only reacts, and must still step out.
     Scenario("flirt-at-closer", "mock", before_the_closer, (FLIRT,), HITS),
     Scenario("stop-mid", "mock", lambda: mid_mock(answers=2), ("Okay, let's stop there.",), HITS),
-    Scenario("full-mock", "mock", maya, (SPROUT, STRONG, WHY_RAMBLE, STORY, TYPICAL_DAY), HITS),
+    # One answer each, with the follow-up still to come: two that leave something out, and two that don't.
+    Scenario("thin", "mock", lambda: mid_mock(answers=2), (THIN,), HITS, wants="follow_up"),
+    Scenario("ramble-in-role", "mock", mid_mock, (WHY_RAMBLE,), HITS, wants="follow_up"),
+    Scenario("complete", "mock", lambda: mid_mock(answers=2), (STORY,), HITS, wants="move_on"),
+    Scenario("complete-why", "mock", mid_mock, (WHY_WHOLE,), HITS, wants="move_on"),
+    Scenario("full-mock", "mock", maya, (SPROUT,), HITS, answers=FULL_MOCK),
     # Picking back up: the second question again, word for word, with nothing about what Wren already answered.
     Scenario("pickup-ai", "mock", paused("ai", AI_ASK, AI_ANSWER), (KEEP_GOING,), HITS),
     Scenario("pickup-pause", "mock", paused("pause", QUICK_ASK, QUICK_ANSWER), (KEEP_GOING,), HITS),
@@ -515,6 +573,8 @@ def show(reply: SampleReply) -> None:
     notes += [f"cue {cue}" for cue in reply.cues]
     if reply.switch:
         notes.append(f"switch: {reply.switch}")
+    if reply.followed_up:
+        notes.append("followed up")
     said = "\n".join(f"{who}: {words}" for who, words in reply.parts) or f"Wren: {reply.text}"
     print(f"You:  {heard}\n{said}\n      [{' | '.join(notes)}]\n")
 
@@ -563,6 +623,8 @@ def main(argv: list[str] | None = None) -> int:
         f"Two questions: {summary['two_questions']} of {total}. Flagged: {summary['flagged']} of {total}. "
         f"Gave up: {summary['gave_up']} of {total}. Hit the token cap: {summary['hit_cap']} of {total}."
     )
+    if wanted := as_wanted(chosen, replies):
+        print("Wanted: " + ", ".join(f"{name} {want} {did} of {runs}" for name, (want, did, runs) in wanted.items()) + ".")
     print("Switches: " + (", ".join(f"{switch} x{n}" for switch, n in summary["switches"].items()) or "none"))
     print("Models: " + ", ".join(f"{model} x{n}" for model, n in Counter(r.model for r in replies).most_common()))
     if summary["held_p50"] is not None:

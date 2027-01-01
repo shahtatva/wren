@@ -945,9 +945,9 @@ def test_interviewer_turns_skip_retrieval_and_see_only_the_mock():
 
 
 @pytest.mark.parametrize("convo, words, step", [
-    (in_mock(2), "My answer.", "Check their answer against each part of what a complete answer has."),
-    (followed_up(2), "My answer.", "React to their answer in one short, neutral sentence"),
-    (followed_up(4), "My answer.", "React to their answer in one short, neutral sentence"),
+    (in_mock(2), "My answer.", "check it against each part of what a complete answer has."),
+    (followed_up(2), "My answer.", "They've answered your follow-up, so don't ask anything."),
+    (followed_up(4), "My answer.", "They've answered your follow-up, so don't ask anything."),
     (in_mock(2), "What do you mean?", "They asked you something. Answer it in one short sentence"),
     (in_mock(5), "What do you mean?", "You've asked all your questions"),
 ])

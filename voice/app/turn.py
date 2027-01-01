@@ -508,16 +508,23 @@ def _step(mock: Mock, place: Place, user_text: str) -> Step:
     return "later_answer" if place.since else "first_answer"
 
 
+# What a reaction is. The examples differ in shape on purpose: given one, every reaction came back in its shape.
+_REACT = (
+    "pick up one detail they gave, in one short, plain sentence that calls them \"you\" and has no opinion in it. Word it"
+    " the way a person would, and not the same way each time, like any of these: Okay, three stores in one summer. You"
+    " called every one of them back yourself. It was the second email that worked."
+)
 _NEXT_STEP: dict[Step, str] = {
     "first_answer": (
-        "Check their answer against each part of what a complete answer has. A long answer can still leave a part"
-        " out. If something is missing or vague, ask one short question about the first part that is, and nothing"
-        " else. If every part is there, don't ask anything. Write one short, neutral sentence that picks up a detail"
-        " they gave, then [move on], like this: So the second email is what worked. [move on]"
+        "If that was a long answer that wandered through several things and never settled on one, name two or three of them"
+        " and ask which matters most to them, in one short question, and nothing else. Otherwise, check it against each"
+        " part of what a complete answer has. A part is there once they've said it plainly, even in a few words. A claim"
+        " about themselves with no real example behind it doesn't count. If a part is missing, ask one short question that"
+        " gets them to say it, and nothing else. If every part is there, don't ask for more detail or about anything else."
+        f" Write [move on] after your reaction, and for the reaction, {_REACT}"
     ),
     "later_answer": (
-        "React to their answer in one short, neutral sentence that picks up a detail they gave, with no question."
-        " Your next question is asked for you after it."
+        f"They've answered your follow-up, so don't ask anything. Only {_REACT} Your next question is asked for you after it."
     ),
     "asked_back": (
         "They asked you something. Answer it in one short sentence, in general terms, with no question. If they ask"

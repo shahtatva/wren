@@ -26,6 +26,7 @@ Browser mic → WebSocket → Deepgram Nova-3 streaming speech-to-text → `/tur
 - **Memory kinds:**
   - profile (SQL row)
   - pipeline (SQL table)
+  - job (SQL table): the description and its planned questions. Only a mock reads it.
   - story bank (SQL table + embedding)
   - feedback patterns (embedded memory)
   - episodes (embedded memory)
@@ -85,7 +86,8 @@ Web (Next.js 16, run from `web/`):
 - Lint / build: `npm run lint`, `npm run build`
 - Tests: `npm test`
 - Browser end-to-end, with both servers running: install `web/e2e/requirements.txt` into `voice/.venv`, then run `python web/e2e/voice_e2e.py` from the repo root
-- Full text and voice sessions (the voice one plays `evals/audio/sample.wav` as the fake mic), same setup: `python web/e2e/session_e2e.py [--mode text|voice|both]`
+- Full text and voice sessions (the voice one plays `evals/audio/sample.wav` as the fake mic), same setup: `python web/e2e/session_e2e.py [--mode text|voice|both|practice]`
+  - `--mode practice` adds a made-up job on `/practice`, starts its interview, answers once, steps out, and deletes the job.
   - To check that Wren waits through thinking pauses, play the paused sample instead: `python web/e2e/session_e2e.py --mode voice --sample evals/audio/paused-checkin.wav --reference "I have a phone screen with Acme on Thursday and I want to practice my opener"`. Rebuild that file with `python -m app.tools.paused_sample` (from `voice/`).
 - Next.js 16 differs from older versions. Check `web/node_modules/next/dist/docs/` before using a Next API (see `web/AGENTS.md`).
 
@@ -109,6 +111,9 @@ Voice server (FastAPI, run from `voice/`):
   - A scheduled run stays a dry run until the repo variable `COMPACTION_APPLY` is `1`.
   - The repo is public, so its logs are counts only.
 - Hear Wren's replies to scripted turns, after any change to a prompt that makes Wren speak: `python -m app.tools.samples --group checkin --runs 3`. After a change to the opener, run `--group opener`. It uses the real chat model and Groq's free tier, and flags replies that are long, ask two questions, or read badly aloud.
+  - After a change to the interviewer: `python -m app.tools.samples --scenario thin --scenario ramble-in-role --scenario complete --scenario complete-why --runs 6`, then `--scenario full-mock --runs 3`. The first two should get a follow-up and the other two should move on, each at least 5 times in 6. Read the replies too: a follow-up can count and still miss the point.
+  - Groq's free tier allowed 100 calls a day per model on 2027-01-01, and everything that uses the same Groq account shares them. The four scenes take 24, and a whole mock about 10. Once they're gone, the fallback model answers: check the "Models" line before trusting a count.
+- Read the questions Wren would plan for a real job post, saving nothing: `python -m app.tools.plan_questions post.txt --company Brightloom --role BDR --type recruiter_screen`
 
 Evals (run from the repo root, with `voice/.venv` active):
 

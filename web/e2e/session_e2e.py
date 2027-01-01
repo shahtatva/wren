@@ -1,4 +1,4 @@
-"""Browser test of two full Wren sessions on the real talk page: one typed, one spoken.
+"""Browser test of full Wren sessions on the real talk page: one typed, one spoken, and one practicing a saved job.
 
 Text session: no microphone permission, so the page falls back to text on the same socket,
 as the voice-loop design says. Two typed turns, the second leaning on the first, then the
@@ -11,13 +11,16 @@ quiet room noise for Wren's opening line to finish. One spoken turn, then the us
 evals/audio/paused-checkin.wav (python -m app.tools.paused_sample), which pauses mid-sentence
 to check that Wren waits through a thinking pause.
 
+Practice session: adds a made-up job on /practice, follows "Practice this", and taps Wren with the mic declined. The
+interview opens, takes one typed answer, and steps out. Then it deletes the job. Saving it makes one planning call.
+
 Each session checks the socket protocol, the transcript on the page, the AI disclosure, Wren's
 audio and its playback, the timing record, and the server's turn log.
 
 It needs the voice server on :8000 (with WREN_DEV_USER_ID set) and the web app on :3000.
 From the repo root, with voice/.venv active and `pip install -r web/e2e/requirements.txt` done:
 
-    python web/e2e/session_e2e.py [--mode text|voice|both] [--headed] [--lead-in 14] [--tail 40]
+    python web/e2e/session_e2e.py [--mode text|voice|both|practice] [--headed] [--lead-in 14] [--tail 40]
                                   [--sample PATH --reference TEXT]
 
 --no-apm runs the voice session with Chrome's echo cancellation, noise suppression and auto
@@ -57,6 +60,16 @@ CONTEXT_WORDS = ("sprout", "monday", "screen", "phone")  # any of these: the 2nd
 MIC_DENIED = "I can't hear you. Allow the microphone in your browser, or type instead."
 AI_NOTE = "Wren is an AI, not a person."
 EMPTY_TEXT = "Tap Wren and say hi"  # the talk page before anyone has spoken
+EMPTY_PRACTICE = "Tap Wren to start the interview."  # the same, when the address names a job
+COMPANY, ROLE = "Fernhollow Software", "Customer Success Associate"  # made up, as is the post
+POST = (
+    "Fernhollow makes scheduling software for independent vet clinics. You'll help forty small clinics get set up, answer "
+    "their questions by phone and email, and run a short training call for each new front desk. You'll notice when a clinic "
+    "stops using it, find out why, and win it back. We want someone patient on the phone, who can explain software to a "
+    "person who'd rather be looking after animals. Front desk, retail or hospitality work counts."
+)
+ANSWER = "I spent three years in retail, and by the end I was training every new person on the weekend shift."
+OPENING = f"Hi, I'm Wren, an AI. I'll play the interviewer for {COMPANY}. Say step out any time, and I'm back. Okay, stepping into role."
 ICONS = ("/icon/192", "/icon/512", "/apple-icon")  # drawn per request in dev, so a drawing error shows only here
 AUDIO_BYTES_PER_S = 48000  # 24 kHz mono linear16
 SPEECH = 0.01  # mic level that counts as the sample's voice; the fake room sits near 0.0005
@@ -377,15 +390,18 @@ class Session:
         return text
 
     def discloses_ai(self, spoken: bool) -> None:
-        """The page always says Wren is an AI. A spoken first session should also hear it."""
-        note = self.page.get_by_text(AI_NOTE, exact=True).is_visible()
+        """The page always says Wren is an AI. spoken: this session has to hear it too, as a first one does, and as one
+        that opens an interview does."""
+        # Next keeps a page they've left in the document, hidden, and its note with it.
+        note = self.page.get_by_text(AI_NOTE, exact=True).filter(visible=True).count() == 1
         self.report.check("the page says Wren is an AI", note, AI_NOTE if note else "the disclosure note is missing")
         said = [t for t in self.wren_lines() if re.search(r"\bAI\b", t)]
         detail = f"in: {said[0][:90]!r}" if said else "no Wren line in this session mentions being an AI"
         if spoken:
-            self.report.check("Wren says it's an AI (memory is off, so every session is a first session)", said, detail)
+            self.report.check("Wren says it's an AI", said, detail)
         elif not said:
-            self.report.note("Wren didn't say it's an AI aloud: typing first cancels the opening line. The page note covers it.")
+            self.report.note("Wren didn't say it's an AI aloud: only a first session's opening has to, and typing first cancels it. "
+                             "The page note covers it.")
 
     def leave(self) -> None:
         """End the session the way a user does: the header link back home. Next hides the talk page rather than
@@ -505,6 +521,93 @@ def text_session(p, args) -> Report:
     return r
 
 
+def practice_session(p, args) -> Report:
+    s = Session(p, args, "practice", "Practice session: a saved job's interview, mic declined",
+                ["--autoplay-policy=no-user-gesture-required"])
+    r, wire, page = s.report, s.wire, s.page
+    row = page.locator("li", has_text=COMPANY)
+
+    def delete_job() -> None:
+        page.get_by_role("button", name=re.compile(f"^Edit {COMPANY}")).first.click()
+        page.get_by_role("button", name="Delete job").click()  # asks first
+        page.get_by_role("button", name="Delete job").click()
+        page.get_by_text("Deleted. Wren won't use it again.").wait_for(timeout=15_000)
+
+    def open_practice() -> None:
+        page.goto(f"{WEB}/practice", timeout=180_000)
+        page.get_by_role("button", name="Add a job").wait_for(timeout=30_000)
+
+    try:
+        open_practice()
+        while row.count():  # one that a failed run left behind
+            delete_job()
+        page.get_by_role("button", name="Add a job").click()
+        page.get_by_label("Company").fill(COMPANY)
+        page.get_by_label("Role").fill(ROLE)
+        page.get_by_label("Interview type").select_option("hiring_manager")
+        page.get_by_label("Job description").fill(POST)
+        page.get_by_role("button", name="Save").click()
+        r.check("the form says it's planning", page.get_by_text("Planning your questions.").is_visible())
+        planned = s.wait_for(lambda: row.count() == 1, 60)
+        shown = squash(row.inner_text()) if planned else squash(page.locator("main").inner_text())
+        if not r.check("the saved job shows with its questions ready", planned and "5 questions ready" in shown, shown[:200]):
+            return r
+
+        page.get_by_role("link", name=re.compile(f"^Practice this: {COMPANY}")).click()
+        s.wait_for(lambda: page.get_by_text(EMPTY_PRACTICE).is_visible(), 15)
+        job = page.url.partition("?job=")[2]
+        r.check("Practice this opens the talk page on the job", job and page.get_by_text(EMPTY_PRACTICE).is_visible(), page.url)
+
+        s.t0 = time.monotonic()
+        page.get_by_role("button", name="Start talking").click()
+        ready = s.await_ready()
+        if ready is None:
+            return r
+        hello = wire.sent_messages("hello")[0]
+        r.check("the hello carries the job, and goes first", hello.get("job") == job and wire.sent_messages()[0] == hello, summarize(hello))
+        outcome = s.wait_for(lambda: wire.outcome(1), 60)
+        lines = s.lines()
+        r.check("one tap opens the interview", outcome == "complete" and lines[:1] == [("Wren", OPENING)], f"outcome {outcome}: {lines[:1]}")
+        name, asked = lines[1] if len(lines) > 1 else ("", "")
+        r.check("the interviewer introduces themself and asks question one", name not in ("", "Wren", "You") and f"I'm {name}, " in asked
+                and len(lines) == 2, f"{name}: {asked}")
+        bar = page.get_by_text(f"Mock interview with {name}", exact=True)
+        r.check("the bar says who is interviewing", s.wait_for(bar.is_visible, 5), f"Mock interview with {name}")
+
+        page.get_by_label("Message").fill(ANSWER)
+        page.get_by_role("button", name="Send").click()
+        answered = s.wait_for(lambda: wire.outcome(2), 90)
+        said = [text for who, text in s.lines() if who == name][1:]
+        r.check("the interviewer answers a typed answer with one question", answered == "complete" and len(said) == 1
+                and len(re.findall(r"\?|Tell me|Walk me", said[0])) == 1, f"outcome {answered}: {said}")
+
+        page.get_by_role("button", name="Step out").click()
+        out = s.wait_for(lambda: wire.outcome(3), 90)
+        last = s.wren_lines()[-1]
+        r.check("Step out brings Wren back", out == "complete" and last.startswith("Stepping out. It's me again. ") and bar.count() == 0,
+                f"outcome {out}: {last[:160]}")
+        s.discloses_ai(spoken=True)
+        r.sections["conversation on the page"] = [f"{who}: {text}" for who, text in s.lines()]
+        page.screenshot(path=str(OUT / "practice-session.png"), full_page=True)
+        s.leave()
+        rows = s.server_log()
+        r.check("the server logged the three turns as complete", [row["outcome"] for row in rows] == ["complete"] * 3, f"{len(rows)} row(s)")
+
+        open_practice()
+        delete_job()
+        r.check("the deleted job's row is gone", s.wait_for(lambda: row.count() == 0, 10), squash(page.locator("main").inner_text())[:200])
+    except Exception:
+        r.check("ran without an exception", False, traceback.format_exc().strip().splitlines()[-1])
+        r.sections["traceback"] = traceback.format_exc().splitlines()
+        try:
+            page.screenshot(path=str(OUT / "practice-session-error.png"), full_page=True)
+        except Exception:
+            pass
+    finally:
+        s.finish()
+    return r
+
+
 def voice_session(p, args) -> Report:
     mic, sample_s, (first_s, last_s) = build_mic(
         OUT / f"voice-mic{args.tag}.wav", args.lead_in, args.tail, args.chatter, args.chatter_style, args.sample
@@ -590,7 +693,7 @@ def voice_session(p, args) -> Report:
         whole = len(page_you) == 1 and wer(reference, page_you[0]) <= 0.25
         r.check("the whole sample is one answered turn", whole,
                 f"user lines: {page_you}" + (f", WER {wer(reference, page_you[0]):.0%}" if len(page_you) == 1 else ""))
-        s.discloses_ai(spoken=True)
+        s.discloses_ai(spoken=ready["memory"] != "on")  # without memory, every session is a first one
 
         barges = wire.sent_messages("barge_in")
         if barges:
@@ -641,7 +744,7 @@ def voice_session(p, args) -> Report:
 def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=("text", "voice", "both"), default="both")
+    parser.add_argument("--mode", choices=("text", "voice", "both", "practice"), default="both", help="both: text and voice")
     parser.add_argument("--headed", action="store_true")
     parser.add_argument("--lead-in", type=float, default=14.0, help="seconds of quiet room before the sample")
     parser.add_argument("--tail", type=float, default=40.0, help="seconds of quiet room after it")
@@ -663,6 +766,8 @@ def main() -> int:
             reports.append(text_session(p, args))
         if args.mode in ("voice", "both"):
             reports.append(voice_session(p, args))
+        if args.mode == "practice":
+            reports.append(practice_session(p, args))
     for report in reports:
         report.print()
     print(f"\nScreenshots and wire dumps: {OUT}")

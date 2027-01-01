@@ -36,8 +36,10 @@ Job seekers practice alone. Their answers run long on context and short on impac
    - [ ] Barge-in stops playback in 300 ms, cancels the reply, keeps only what played.
    - [ ] Text mode uses the same `/turn` pipeline and takes over if the mic or connection fails.
 2. **Mock interviews, with check-ins around them**
-   - [ ] A mock targets a pipeline company, with a persona fitted to its role and stage.
-   - [ ] The user can step out to talk to Wren at any point.
+   - [x] A mock targets a pipeline company or a saved job, with a persona fitted to its role and stage.
+   - [x] A mock can start from the Practice page: paste a job description, and one tap on Wren opens that job's interview.
+   - [x] It asks its planned questions in order, word for word, and follows up at most once on each answer.
+   - [x] The user can step out to talk to Wren at any point.
    - [ ] Each mock ends in a debrief: what landed, what drifted, how it felt.
 3. **Pipeline entry by voice**
    - [ ] "Sprout screen Thursday" stores an exact date and stage. Wren reads it back.
