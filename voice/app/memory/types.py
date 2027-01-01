@@ -6,6 +6,7 @@ from typing import Literal
 
 Speaker = Literal["user", "wren"]
 MEMORY_KINDS = ("story", "feedback", "episode", "vibe")
+InterviewType = Literal["recruiter_screen", "hiring_manager", "final_round"]
 
 
 @dataclass(frozen=True)
@@ -72,6 +73,42 @@ class PipelineEntry:
     notes: str | None
     id: str | None = None  # the row's id, so the opener can mark the one it asked about
     followup: str | None = None  # None, "due" (compaction found it passed, untalked of) or "asked" (the opener did)
+
+
+@dataclass(frozen=True)
+class Question:
+    """A planned interview question, asked word for word. shows is what a complete answer has in it."""
+
+    text: str
+    shows: str
+
+
+@dataclass(frozen=True)
+class JobFields:
+    """What someone fills in on the Practice page. description is the post as they pasted it."""
+
+    company: str
+    role: str
+    interview_type: InterviewType
+    description: str
+
+
+@dataclass(frozen=True)
+class Plan:
+    """What planning made of a description (app/plan.py)."""
+
+    summary: str | None
+    questions: tuple[Question, ...]
+
+
+@dataclass(frozen=True)
+class Job:
+    """A saved job. With no questions, it was never planned, and its mock asks the standard ones."""
+
+    id: str
+    fields: JobFields
+    summary: str | None
+    questions: tuple[Question, ...]
 
 
 @dataclass(frozen=True)

@@ -10,6 +10,7 @@ import asyncio
 import math
 import os
 import sys
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -29,10 +30,13 @@ from app.memory.store import (
     as_user,
     current_pipeline,
     delete_interview,
+    delete_job,
     delete_memory,
     end_session,
     hybrid_search_many,
     insert_memories,
+    list_jobs,
+    load_job,
     load_knows,
     load_profile,
     load_saved_session,
@@ -45,6 +49,7 @@ from app.memory.store import (
     recent_feedback,
     reopen_session,
     resume_session,
+    save_job,
     save_session,
     schema_ready,
     start_session,
@@ -57,7 +62,8 @@ from app.memory.store import (
     write_extraction,
 )
 from app.memory.types import (
-    ExtractedMemory, FeedbackNote, InterviewFields, KnownMemory, Knows, PipelineItem, Profile, Source,
+    ExtractedMemory, FeedbackNote, InterviewFields, JobFields, KnownMemory, Knows, PipelineItem, Plan, Profile, Question,
+    Source,
 )
 from app.voice.tuning import Tuning
 
@@ -81,8 +87,10 @@ def db(database_url):
         with conn.transaction(force_rollback=True):
             # Every migration the project hasn't recorded yet, so a branch's new migration is tested before it's
             # pushed. With no schema at all, that's every one of them.
+            # The list is read whenever it's there: a database that lacks only the newest table isn't schema_ready,
+            # and would otherwise get every migration a second time.
             applied = set()
-            if schema_ready(conn) and conn.execute("select to_regclass('supabase_migrations.schema_migrations')").fetchone()[0]:
+            if conn.execute("select to_regclass('supabase_migrations.schema_migrations')").fetchone()[0]:
                 applied = {row[0] for row in conn.execute("select version from supabase_migrations.schema_migrations")}
             elif schema_ready(conn):
                 applied = None  # pushed some other way: the schema is there, and nothing says which migrations made it
@@ -214,6 +222,60 @@ def test_profile_pipeline_and_last_session(db):
     assert profile == Profile("Maya", "MS in Information Management", ("BDR",), "America/New_York")
     assert [(e.company, e.next_date, e.next_time) for e in upcoming] == [("Sprout Social", date(2026, 10, 19), time(11, 0))]
     assert last == (datetime(2026, 10, 14, 18, tzinfo=UTC), None)
+
+
+CALLS = JobFields("Sprout Social", "BDR", "recruiter_screen", "Call offices all day.")
+CALLS_PLAN = Plan("You'd call offices all day.", tuple(Question(f"Question {n}?", f"Part {n}.") for n in range(1, 5)))
+
+
+def test_a_job_keeps_its_plan_until_its_rewritten(db):
+    conn, a, _ = db
+    with as_user(conn, a):
+        job = save_job(conn, a, CALLS, CALLS_PLAN)
+        assert (job.fields, job.summary, job.questions) == (CALLS, CALLS_PLAN.summary, CALLS_PLAN.questions)
+        assert load_job(conn, a, UUID(job.id)) == job and list_jobs(conn, a) == [job]
+        assert list_jobs(conn, a, descriptions=False) == [replace(job, fields=replace(CALLS, description=""))]
+        changed = save_job(conn, a, replace(CALLS, role="AE"), None, job_id=UUID(job.id))
+        assert (changed.id, changed.fields.role, changed.summary, changed.questions) == (job.id, "AE", None, ())
+        assert delete_job(conn, a, UUID(job.id)) is True and delete_job(conn, a, UUID(job.id)) is False
+
+
+def test_jobs_are_listed_newest_first(db):
+    conn, a, _ = db
+    with as_user(conn, a):
+        older, newer = (save_job(conn, a, replace(CALLS, company=name), None) for name in ("Older", "Newer"))
+    # both rows were made in this one transaction, so they'd share a created_at
+    conn.execute("update public.jobs set created_at = created_at - interval '1 day' where id = %s", (older.id,))
+    with as_user(conn, a):
+        assert [job.id for job in list_jobs(conn, a)] == [newer.id, older.id]
+
+
+def test_rls_hides_other_users_jobs(db):
+    conn, a, b = db
+    with as_user(conn, a):
+        job = save_job(conn, a, CALLS, CALLS_PLAN)
+    with as_user(conn, b):  # no user id in the SQL: only the policy can hide the row
+        assert conn.execute("select count(*) from public.jobs").fetchone()[0] == 0
+        assert conn.execute("update public.jobs set role = 'x'").rowcount == 0
+        assert conn.execute("delete from public.jobs").rowcount == 0
+        assert save_job(conn, b, CALLS, None, job_id=UUID(job.id)) is None
+        assert load_job(conn, b, UUID(job.id)) is None and delete_job(conn, b, UUID(job.id)) is False
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        with as_user(conn, b):
+            save_job(conn, a, CALLS, None)
+    with as_user(conn, a):
+        assert load_job(conn, a, UUID(job.id)) == job
+
+
+def test_one_read_finds_every_interview_ahead(db):
+    conn, a, _ = db
+    today = date(2026, 10, 16)
+    insert = "insert into public.pipeline (user_id, company, stage, next_date) values (%s, %s, 'recruiter screen', %s)"
+    for company, day in (("Yesterday", today - timedelta(days=1)), ("No date", None), ("Next month", today + timedelta(days=30))):
+        conn.execute(insert, (a, company, day))
+    with as_user(conn, a):
+        assert [e.company for e in pipeline_between(conn, a, today, None, undated=True)] == ["Next month", "No date"]
+        assert [e.company for e in pipeline_between(conn, a, today, None)] == ["Next month"]
 
 
 def _session(conn, user, day, summary=None, transcript=SAID):

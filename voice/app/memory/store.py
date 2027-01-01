@@ -21,12 +21,12 @@ from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from app.memory.types import (
-    ExtractedMemory, FeedbackNote, InterviewFields, KnownInterview, KnownMemory, Knows, MemoryRow, PipelineEntry, PipelineItem,
-    Profile, SearchHit, Session, Source,
+    ExtractedMemory, FeedbackNote, InterviewFields, Job, JobFields, KnownInterview, KnownMemory, Knows, MemoryRow,
+    PipelineEntry, PipelineItem, Plan, Profile, Question, SearchHit, Session, Source,
 )
 
 if TYPE_CHECKING:
-    from app.memory.compact import Plan
+    from app.memory.compact import Plan as CompactionPlan
 
 # hybrid_search() ranking parameters a caller may set, and their SQL types.
 RANKING_PARAMS = {
@@ -174,7 +174,7 @@ def as_user(conn: psycopg.Connection, user_id: UUID) -> Iterator[psycopg.Connect
 
 
 def schema_ready(conn: psycopg.Connection, *, schema: str = "public") -> bool:
-    tables = [f"{schema}.{name}" for name in ("profiles", "pipeline", "sessions", "memories")]
+    tables = [f"{schema}.{name}" for name in ("profiles", "pipeline", "sessions", "memories", "jobs")]
     query = """
         select bool_and(to_regclass(t) is not null)
           and exists (
@@ -317,19 +317,23 @@ def load_profile(conn: psycopg.Connection, user_id: UUID, *, schema: str = "publ
 
 
 def pipeline_between(
-    conn: psycopg.Connection, user_id: UUID, start: date, end: date, *, due: bool = False, schema: str = "public"
+    conn: psycopg.Connection, user_id: UUID, start: date, end: date | None, *, due: bool = False, undated: bool = False,
+    schema: str = "public",
 ) -> list[PipelineEntry]:
-    """Current pipeline rows with a date from start to end, inclusive, and with due, also every current row marked
-    as a follow-up (followup = 'due'), whatever its date. Superseded rows are history. followup is read through
-    to_jsonb, so a database without that column yet (code deployed before its migration) reads it as null instead
-    of failing every session start."""
+    """Current pipeline rows with a date from start to end, inclusive, soonest first. An end of None means no end.
+    With due, also every current row marked as a follow-up (followup = 'due'), whatever its date. With undated, also
+    the rows with no date, last. Superseded rows are history. followup is read through to_jsonb, so a database
+    without that column yet (code deployed before its migration) reads it as null instead of failing every session
+    start."""
     query = sql.SQL(
         "select company, role, stage, next_date, next_time, notes, id::text, to_jsonb(p) ->> 'followup' from {} p "
-        "where user_id = %s and superseded_by is null"
-        " and (next_date between %s and %s or (%s and to_jsonb(p) ->> 'followup' = 'due')) "
+        "where user_id = %(user_id)s and superseded_by is null"
+        " and (next_date between %(start)s and coalesce(%(end)s::date, 'infinity')"
+        " or (%(due)s and to_jsonb(p) ->> 'followup' = 'due') or (%(undated)s and next_date is null)) "
         "order by next_date, next_time nulls last, company"
     ).format(sql.Identifier(schema, "pipeline"))
-    return [PipelineEntry(*row) for row in conn.execute(query, (user_id, start, end, due)).fetchall()]
+    params = {"user_id": user_id, "start": start, "end": end, "due": due, "undated": undated}
+    return [PipelineEntry(*row) for row in conn.execute(query, params).fetchall()]
 
 
 def mark_asked(conn: psycopg.Connection, user_id: UUID, pipeline_id: str | None, *, schema: str = "public") -> None:
@@ -344,6 +348,68 @@ def mark_asked(conn: psycopg.Connection, user_id: UUID, pipeline_id: str | None,
         sql.Identifier(schema, "pipeline")
     )
     conn.execute(query, (row_id, user_id))
+
+
+# ---------- jobs: what a mock is planned from ----------
+
+
+def _job(row: tuple) -> Job:
+    id, company, role, interview_type, description, summary, questions = row
+    fields = JobFields(company, role, interview_type, description)
+    return Job(str(id), fields, summary, tuple(Question(q["text"], q["shows"]) for q in questions))
+
+
+def save_job(
+    conn: psycopg.Connection, user_id: UUID, fields: JobFields, plan: Plan | None, *, job_id: UUID | None = None,
+    schema: str = "public",
+) -> Job | None:
+    """Add a job, or with job_id, rewrite that one, its plan included: an old plan never outlives the description it
+    came from. With no plan, it's saved with no questions. None when the user has no such job."""
+    values = {
+        "user_id": user_id, "company": fields.company, "role": fields.role, "interview_type": fields.interview_type,
+        "description": fields.description, "summary": plan.summary if plan else None,
+        "questions": Jsonb([{"text": q.text, "shows": q.shows} for q in plan.questions] if plan else []),
+    }
+    if job_id is None:
+        query = (
+            "insert into {} (user_id, company, role, interview_type, description, summary, questions)"
+            " values (%(user_id)s, %(company)s, %(role)s, %(interview_type)s, %(description)s, %(summary)s, %(questions)s)"
+        )
+    else:
+        query = (
+            "update {} set company = %(company)s, role = %(role)s, interview_type = %(interview_type)s,"
+            " description = %(description)s, summary = %(summary)s, questions = %(questions)s"
+            " where id = %(id)s and user_id = %(user_id)s"
+        )
+    returning = " returning id, company, role, interview_type, description, summary, questions"
+    row = conn.execute(sql.SQL(query + returning).format(sql.Identifier(schema, "jobs")), {**values, "id": job_id}).fetchone()
+    return _job(row) if row else None
+
+
+def load_job(conn: psycopg.Connection, user_id: UUID, job_id: UUID, *, schema: str = "public") -> Job | None:
+    query = sql.SQL(
+        "select id, company, role, interview_type, description, summary, questions from {} where id = %s and user_id = %s"
+    ).format(sql.Identifier(schema, "jobs"))
+    row = conn.execute(query, (job_id, user_id)).fetchone()
+    return _job(row) if row else None
+
+
+def list_jobs(
+    conn: psycopg.Connection, user_id: UUID, *, descriptions: bool = True, schema: str = "public"
+) -> list[Job]:
+    """The user's jobs, newest first. Without descriptions, that field is "": a session start needs only the plans,
+    and a pasted post can be long."""
+    query = sql.SQL(
+        "select id, company, role, interview_type, case when %s then description else '' end, summary, questions from {}"
+        " where user_id = %s order by created_at desc, id"
+    ).format(sql.Identifier(schema, "jobs"))
+    return [_job(row) for row in conn.execute(query, (descriptions, user_id)).fetchall()]
+
+
+def delete_job(conn: psycopg.Connection, user_id: UUID, job_id: UUID, *, schema: str = "public") -> bool:
+    """False when the user has no such job."""
+    query = sql.SQL("delete from {} where id = %s and user_id = %s").format(sql.Identifier(schema, "jobs"))
+    return conn.execute(query, (job_id, user_id)).rowcount > 0
 
 
 # The profile fields the owner can change on the "What Wren knows" page. The time zone is set at the age step.
@@ -765,7 +831,7 @@ class ApplyCounts:
 
 
 def apply_compaction(
-    conn: psycopg.Connection, user_id: UUID, plan: "Plan", merged_embeddings: Sequence[list[float]], followups: Sequence[str],
+    conn: psycopg.Connection, user_id: UUID, plan: "CompactionPlan", merged_embeddings: Sequence[list[float]], followups: Sequence[str],
     *, settled: Sequence[str] = (), schema: str = "public",
 ) -> ApplyCounts:
     """Write a compaction plan, all in one transaction. Run inside as_user() on the live database, so RLS applies.
